@@ -1,0 +1,4 @@
+repo=oreslang-source.llvm
+pr=b1
+pr_sha=ad76fe101c351ad4609ecda2aebf8943bb512551
+main_sha=866746bf949fb1c0ae60250b637ad7377b425f0e
