@@ -1,0 +1,51 @@
+name: LLVM current-main ownership join
+on:
+  pull_request:
+    branches:
+      - ci/atto-parity-20261126-base
+    paths:
+      - '.github/workflows/public-llvm-main-join.yml'
+permissions: {}
+jobs:
+  exact-join:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Verify anonymous exact source head
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/atto-main-join"
+          mkdir -p "$root/home" "$root/source"
+          clean=(env -i PATH="$PATH" HOME="$root/home" XDG_CONFIG_HOME="$root/home" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0)
+          "${clean[@]}" curl --fail --silent --show-error --max-time 20 https://api.github.com/repos/atto-lang/atto-source.llvm | jq -e '.private == false and .visibility == "public" and .id == 1448700962' >/dev/null
+          cd "$root/source"
+          "${clean[@]}" git init -q
+          "${clean[@]}" git -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.llvm.git 63d9ebaff7b203db61d815404a2cce2cd6225afb
+          test "$("${clean[@]}" git rev-parse FETCH_HEAD)" = 63d9ebaff7b203db61d815404a2cce2cd6225afb
+          "${clean[@]}" git checkout -q --detach FETCH_HEAD
+          printf 'SOURCE_SHA=%s\nSOURCE_TREE=%s\n' "$("${clean[@]}" git rev-parse HEAD)" "$("${clean[@]}" git rev-parse HEAD^{tree})"
+          rm -rf .git
+      - name: Prepare LLVM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake clang llvm-dev python3
+      - name: Compile real current-main compiler and run join mutation gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/atto-main-join"
+          cd "$root/source"
+          clean=(env -i PATH="$PATH" HOME="$root/home" LANG=C.UTF-8)
+          "${clean[@]}" cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          "${clean[@]}" cmake --build build --parallel 2 --target oreslang-llvmc oreslang-native-ownership-join-test
+          sha256sum build/oreslang-llvmc
+          "${clean[@]}" ctest --test-dir build -N -R '^native_ownership_affine_join_complete$' | tee "$root/inventory"
+          grep -Eq 'Test +#[0-9]+: native_ownership_affine_join_complete$' "$root/inventory"
+          "${clean[@]}" ctest --test-dir build -V -R '^native_ownership_affine_join_complete$' --output-on-failure --output-junit "$root/join.xml"
+          python3 - "$root/join.xml" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          cases = list(ET.parse(sys.argv[1]).iter('testcase'))
+          assert len(cases) == 1 and cases[0].get('name') == 'native_ownership_affine_join_complete'
+          assert all(cases[0].find(tag) is None for tag in ('failure','skipped','error'))
+          PY
