@@ -1,0 +1,127 @@
+name: Java current-main checked unwrap compatibility
+on:
+  pull_request:
+    branches: [ci/llvm-b1-ad76fe10-866746bf-1794829936]
+    paths: ['.github/workflows/checked-unwrap-java-rust-js-wave.yml']
+permissions: {}
+jobs:
+  java-jvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_CONFIG_NOSYSTEM: '1'
+      GIT_CONFIG_GLOBAL: /dev/null
+    steps:
+      - name: Fetch and verify exact public source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init source
+          git -C source -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.java.git 11e8717442c8221b8a945ae88d51f4654da9ca46
+          git -C source -c core.hooksPath=/dev/null checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = 11e8717442c8221b8a945ae88d51f4654da9ca46
+          test "$(git -C source rev-parse HEAD^{tree})" = 22c78af0c419c8fcbf6fc809e161e8535a9b6175
+          test "$(git -C source write-tree)" = 22c78af0c419c8fcbf6fc809e161e8535a9b6175
+          git -C source diff --quiet HEAD --
+          test -z "$(git -C source ls-files --others --exclude-standard)"
+          printf 'EXACT_PUBLIC_SOURCE|atto-lang/atto-source.java|11e8717442c8221b8a945ae88d51f4654da9ca46|22c78af0c419c8fcbf6fc809e161e8535a9b6175\n'
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: graalvm
+          java-version: '25'
+      - name: Run scoped compiler verification
+        shell: bash
+        working-directory: source
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -Dtest=TrapFailurePolicyTest,TrapResultSemanticsTest,CanonicalCallerTrapParityV1Test,AttoStrictTrapSourceAdmissionTest,GuestOrdinaryThrowTest,TypedValueMatchParameterTest,CheckedUnwrapPipelineExecutionTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true test
+  rust-candidate-wasm-main:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_CONFIG_NOSYSTEM: '1'
+      GIT_CONFIG_GLOBAL: /dev/null
+    steps:
+      - name: Fetch and verify exact public source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init source
+          git -C source -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.rs.git 093aedf606acdcae6f4d7e5f7d5ccdf8578732d9
+          git -C source -c core.hooksPath=/dev/null checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = 093aedf606acdcae6f4d7e5f7d5ccdf8578732d9
+          test "$(git -C source rev-parse HEAD^{tree})" = fd2cd96830d8edae56b39acbe335c70820fa54bd
+          test "$(git -C source write-tree)" = fd2cd96830d8edae56b39acbe335c70820fa54bd
+          git -C source diff --quiet HEAD --
+          test -z "$(git -C source ls-files --others --exclude-standard)"
+          printf 'EXACT_PUBLIC_SOURCE|atto-lang/atto-source.rs|093aedf606acdcae6f4d7e5f7d5ccdf8578732d9|fd2cd96830d8edae56b39acbe335c70820fa54bd\n'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Run scoped compiler verification
+        shell: bash
+        working-directory: source
+        run: |
+          set -euo pipefail
+          cargo test --locked --test typed_escaping_effect_rows
+          rustup target add wasm32-unknown-unknown
+          cargo build --locked --release --target wasm32-unknown-unknown
+          test -s target/wasm32-unknown-unknown/release/atto_compiler.wasm
+          sha256sum target/wasm32-unknown-unknown/release/atto_compiler.wasm
+      - name: Verify exact integrated Wasm main
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init verifier
+          git -C verifier -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.wasm.git 6f1e668c1476c3eddeca3265c0713290aa7235e5
+          git -C verifier -c core.hooksPath=/dev/null checkout --detach FETCH_HEAD
+          test "$(git -C verifier rev-parse HEAD)" = 6f1e668c1476c3eddeca3265c0713290aa7235e5
+          test "$(git -C verifier rev-parse HEAD^{tree})" = 5d8934e8929577f25fbbce8383b1fc0bc98c1079
+          test "$(git -C verifier write-tree)" = 5d8934e8929577f25fbbce8383b1fc0bc98c1079
+          git -C verifier diff --quiet HEAD --
+          test -z "$(git -C verifier ls-files --others --exclude-standard)"
+          printf 'EXACT_PUBLIC_SOURCE|atto-lang/atto-source.wasm|6f1e668c1476c3eddeca3265c0713290aa7235e5|5d8934e8929577f25fbbce8383b1fc0bc98c1079\n'
+      - name: Execute actual compiler guests and typed rejections
+        shell: bash
+        working-directory: verifier
+        run: |
+          set -euo pipefail
+          node --test tests/checked-unwrap-fixtures.test.mjs tests/checked-unwrap-rejections.test.mjs
+          compiler=../source/target/wasm32-unknown-unknown/release/atto_compiler.wasm
+          digest="$(sha256sum "$compiler" | cut -d' ' -f1)"
+          timeout 120s node scripts/verify-trap-result-wasm.mjs "$compiler" tests/fixtures/trap-result-v1/result-existing.atto "$digest" 2d71c15eb4e2f9f5b9bf42b5eef8ce3271d8106e --checked-unwrap-v6
+
+  js-canonical-remaining:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_CONFIG_NOSYSTEM: '1'
+      GIT_CONFIG_GLOBAL: /dev/null
+    steps:
+      - name: Verify exact public source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init source
+          git -C source -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.js.git 786ac77692e895b536ed8f155d6b3d77cfc4654f
+          git -C source -c core.hooksPath=/dev/null checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = 786ac77692e895b536ed8f155d6b3d77cfc4654f
+          test "$(git -C source rev-parse HEAD^{tree})" = 11b1892f2c7d3ad0b6d193bf63464ddcc0a3f69b
+          test "$(git -C source write-tree)" = 11b1892f2c7d3ad0b6d193bf63464ddcc0a3f69b
+          test "$(git -C source hash-object tests/shared-checked-unwrap-v6-remaining-guests.test.mjs)" = f80baf4a2e397200dbce4862d2a3bb2a41754ccb
+          git -C source diff --quiet HEAD --
+          test -z "$(git -C source ls-files --others --exclude-standard)"
+          echo 'EXACT_PUBLIC_SOURCE|atto-source.js|786ac77692e895b536ed8f155d6b3d77cfc4654f|11b1892f2c7d3ad0b6d193bf63464ddcc0a3f69b'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Execute all nine canonical cases
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test tests/shared-checked-unwrap-v6-guests.test.mjs tests/shared-checked-unwrap-v6-remaining-guests.test.mjs
+          npm test
