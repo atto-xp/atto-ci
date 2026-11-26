@@ -1,0 +1,171 @@
+name: Public compiler ownership parity audit
+on:
+  pull_request:
+    branches:
+      - ci/atto-parity-20261126-base
+    paths:
+      - '.github/workflows/public-ownership-parity.yml'
+permissions: {}
+jobs:
+  ownership:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - backend: js
+            repo_id: 1448703338
+            sha: 8099d6cc564b000f3a658eff21d527f49c5081b0
+          - backend: cranelift
+            repo_id: 1448702554
+            sha: b29bf2c6424e582a95171449a85c4a5c5f6db8bf
+    steps:
+      - name: Verify anonymous public access and exact head
+        env:
+          BACKEND: ${{ matrix.backend }}
+          SOURCE_SHA: ${{ matrix.sha }}
+          REPO_ID: ${{ matrix.repo_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/atto-parity"
+          mkdir -p "$root/home" "$root/source"
+          clean=(env -i PATH="$PATH" HOME="$root/home" XDG_CONFIG_HOME="$root/home" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0)
+          repo="atto-lang/atto-source.$BACKEND"
+          "${clean[@]}" curl --fail --silent --show-error --max-time 20 "https://api.github.com/repos/$repo" | jq -e --argjson id "$REPO_ID" '.private == false and .visibility == "public" and .id == $id' >/dev/null
+          cd "$root/source"
+          "${clean[@]}" git init -q
+          "${clean[@]}" git -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 "https://github.com/$repo.git" "$SOURCE_SHA"
+          test "$("${clean[@]}" git rev-parse FETCH_HEAD)" = "$SOURCE_SHA"
+          "${clean[@]}" git checkout -q --detach FETCH_HEAD
+          printf 'SOURCE_SHA=%s\nSOURCE_TREE=%s\n' "$SOURCE_SHA" "$("${clean[@]}" git rev-parse HEAD^{tree})"
+          rm -rf .git
+      - name: Prepare LLVM toolchain
+        if: matrix.backend == 'llvm'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake clang llvm-dev python3
+      - name: Build and test LLVM native ownership
+        if: matrix.backend == 'llvm'
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/atto-parity"
+          cd "$root/source"
+          clean=(env -i PATH="$PATH" HOME="$root/home" LANG=C.UTF-8)
+          "${clean[@]}" cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          "${clean[@]}" cmake --build build --parallel 2 --target oreslang-llvmc oreslang-native-ownership-join-test oreslang-native-ownership-place-test
+          sha256sum build/oreslang-llvmc
+          cases=(
+            native_ownership_affine_join_complete
+            native_ownership_take_place_classification
+            atto_critical_suspends_fnc_rejected
+            atto_suspends_critical_routine_rejected
+            atto_critical_suspends_class_method_rejected
+            atto_suspends_critical_class_method_rejected
+            atto_critical_suspends_actor_method_rejected
+            atto_critical_suspends_comment_trivia_rejected
+            atto_suspends_critical_line_trivia_rejected
+            atto_critical_only_remains_unlowered
+            atto_suspends_only_remains_unlowered
+            atto_critical_read_remains_unlowered
+            atto_share_move_only_array_rejected
+            atto_share_move_only_class_rejected
+            atto_take_conditional_untracked_rejected
+            atto_take_computed_untracked_rejected
+            atto_protected_state_requires_typed_lowering
+            atto_copyable_share_native_execution
+            atto_copyable_copy_native_execution
+            atto_copyable_take_native_execution
+          )
+          for name in "${cases[@]}"; do
+            "${clean[@]}" ctest --test-dir build -N -R "^$name$" | tee "$root/$name.inventory"
+            grep -Eq "Test +#[0-9]+: $name$" "$root/$name.inventory"
+            "${clean[@]}" ctest --test-dir build -R "^$name$" --output-on-failure --timeout 180 --output-junit "$root/$name.xml"
+          done
+          python3 - "$root" "${cases[@]}" <<'PY'
+          import pathlib, sys, xml.etree.ElementTree as ET
+          root = pathlib.Path(sys.argv[1])
+          names = sys.argv[2:]
+          assert len(names) == 20 and len(set(names)) == 20
+          for name in names:
+              cases = list(ET.parse(root / (name + '.xml')).iter('testcase'))
+              assert len(cases) == 1 and cases[0].get('name') == name, name
+              assert all(cases[0].find(tag) is None for tag in ('failure','skipped','error')), name
+          print('LLVM_SCOPED_OWNERSHIP_CTESTS=20')
+          PY
+      - name: Execute Rust typed MIR and real compiled Wasm guest
+        if: matrix.backend == 'rs'
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/atto-parity"
+          cd "$root/source"
+          clean=(env -i PATH="$PATH" HOME="$root/home" CARGO_HOME="$root/home/cargo" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" LANG=C.UTF-8)
+          "${clean[@]}" cargo test --locked --test scalar_loan_lifecycle_mir
+          "${clean[@]}" cargo build --locked --bin attoc
+          sha256sum target/debug/attoc
+          python3 - <<'PY'
+          import pathlib, re
+          text = pathlib.Path('tests/scalar_loan_lifecycle_mir.rs').read_text()
+          for name in ('shared', 'exclusive'):
+              m = re.search(r'fn '+name+r'_source\(\) -> &\x27static str \{\s*"([^"]+)"', text)
+              assert m, name
+              pathlib.Path(name+'.atto').write_text(m.group(1))
+          PY
+          for name in shared exclusive; do
+            sha256sum "$name.atto"
+            "${clean[@]}" target/debug/attoc "$name.atto" -o "$name.wasm"
+            "${clean[@]}" node -e 'const fs=require("fs");const w=new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(process.argv[1])));if(w.exports.main()!==42n)throw Error("expected 42");console.log("RUST_WASM_GUEST_PASS",process.argv[1]);' "$name.wasm"
+          done
+          test ! -e negative.wasm
+          if "${clean[@]}" target/debug/attoc tests/fixtures/fail/ownership-borrow-nll-live-after-mutation.atto -o negative.wasm >negative.log 2>&1; then exit 1; fi
+          grep -q E_BORROW negative.log
+          test ! -e negative.wasm
+      - name: Build Forge and test unsupported ownership admission
+        if: matrix.backend == 'forge'
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/atto-parity"
+          cd "$root/source"
+          clean=(env -i PATH="$PATH" HOME="$root/home" LANG=C.UTF-8)
+          "${clean[@]}" cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          "${clean[@]}" cmake --build build --parallel 2 --target oresforge
+          sha256sum build/oresforge
+          "${clean[@]}" bash tests/test_with_ownership_v1.sh "$PWD/build/oresforge"
+      - name: Execute native fixed-buffer probe under .NET NativeAOT
+        if: matrix.backend == 'net'
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/atto-parity"
+          cd "$root/source"
+          dotnet --list-sdks
+          clean=(env -i PATH="$PATH" HOME="$root/home" DOTNET_ROOT="${DOTNET_ROOT:-/usr/share/dotnet}" LANG=C.UTF-8)
+          "${clean[@]}" dotnet publish verification/Ores.Net.FixedBufferPoolProbe/Ores.Net.FixedBufferPoolProbe.csproj -c Release -r linux-x64 -p:PublishAot=true -o "$root/native"
+          test -x "$root/native/Ores.Net.FixedBufferPoolProbe"
+          file "$root/native/Ores.Net.FixedBufferPoolProbe"
+          sha256sum "$root/native/Ores.Net.FixedBufferPoolProbe"
+          "${clean[@]}" "$root/native/Ores.Net.FixedBufferPoolProbe"
+      - name: Execute Java-referenced JS conditionals and numeric guest cases
+        if: matrix.backend == 'js'
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/atto-parity"
+          cd "$root/source"
+          clean=(env -i PATH="$PATH" HOME="$root/home" LANG=C.UTF-8)
+          "${clean[@]}" node --version
+          "${clean[@]}" node --test tests/*.test.mjs
+      - name: Execute Cranelift scalar and numeric native JIT tests
+        if: matrix.backend == 'cranelift'
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/atto-parity"
+          cd "$root/source"
+          clean=(env -i PATH="$PATH" HOME="$root/home" CARGO_HOME="$root/home/cargo" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" LANG=C.UTF-8)
+          "${clean[@]}" cargo test --locked --test portable_scalar_v5 --test numeric_trap_guest
