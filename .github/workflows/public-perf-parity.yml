@@ -1,0 +1,64 @@
+name: Public exact-tree profiling parity follow-up
+on:
+  push:
+    branches: ['ci/public-perf-parity-20261201-r2']
+permissions:
+  contents: read
+jobs:
+  cranelift:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Fetch public exact source anonymously
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          git init source
+          git -C source -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.cranelift.git 76219938e51462d23384697090ff03ff6e4a3f4a
+          git -C source -c core.autocrlf=false checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = "76219938e51462d23384697090ff03ff6e4a3f4a"
+          test "$(git -C source rev-parse 'HEAD^{tree}')" = "a7f65c99ef6608025e8bbfb6b3cf091376ae60cb"
+          git -C source diff --exit-code HEAD
+          printf '%s\n' 'source_repo=atto-lang/atto-source.cranelift' 'source_head=76219938e51462d23384697090ff03ff6e4a3f4a' 'source_base=2ac4f938fb89237461b27c3626053eeba79f6531' 'source_tree=a7f65c99ef6608025e8bbfb6b3cf091376ae60cb'
+      - name: Actual linked guests and checked arithmetic
+        working-directory: source
+        run: cargo test --locked --test perf_policy_linked_guest -- --nocapture
+  wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Fetch public exact source anonymously
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          git init source
+          git -C source -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.wasm.git 650eb3abd15180954574596e685a140fe072b33a
+          git -C source -c core.autocrlf=false checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = "650eb3abd15180954574596e685a140fe072b33a"
+          test "$(git -C source rev-parse 'HEAD^{tree}')" = "2e295266018feb6e8256f386f31495753189dee4"
+          git -C source diff --exit-code HEAD
+          printf '%s\n' 'source_repo=atto-lang/atto-source.wasm' 'source_head=650eb3abd15180954574596e685a140fe072b33a' 'source_base=88458d9daedcd8b9dc4ea1a284cbdc6a189d22bf' 'source_tree=2e295266018feb6e8256f386f31495753189dee4'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Build pinned public LLVM compiler without cross-org credentials
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          git init "$RUNNER_TEMP/atto-llvm"
+          git -C "$RUNNER_TEMP/atto-llvm" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.llvm.git 50e504f038be7fbe8567ffc3a270a4405a8832eb
+          git -C "$RUNNER_TEMP/atto-llvm" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/atto-llvm" rev-parse HEAD)" = "50e504f038be7fbe8567ffc3a270a4405a8832eb"
+          test "$(git -C "$RUNNER_TEMP/atto-llvm" rev-parse 'HEAD^{tree}')" = "e50df4ae9924afb9ba93fb8aa35dbd7d682cc89c"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang llvm-dev lld cmake ninja-build
+          cmake -G Ninja -S "$RUNNER_TEMP/atto-llvm" -B "$RUNNER_TEMP/atto-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build "$RUNNER_TEMP/atto-build" --target oreslang-llvmc --parallel 2
+      - name: Execute all 53 actual Wasm policy guests
+        working-directory: source
+        run: |
+          set -euo pipefail
+          export ORESLANG_LLVM_COMPILER="$RUNNER_TEMP/atto-build/oreslang-llvmc"
+          export ORESLANG_LLVM_COMPILER_SHA256="$(sha256sum "$ORESLANG_LLVM_COMPILER" | cut -d' ' -f1)"
+          export ORESLANG_REQUIRE_REAL_COMPILER=1
+          node --test tests/perf_policy_guest.test.mjs
