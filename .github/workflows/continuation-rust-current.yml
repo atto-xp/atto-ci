@@ -1,0 +1,92 @@
+name: Current Forge LLVM continuation and Rust List qualification
+on:
+  push:
+    branches: ['ci/atto-continuation-rust-current-20261130']
+permissions: {}
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        backend:
+          - {name: forge, head: 6e8604cf4ca0d8032c905814dde00093147f017f, tree: 2d4ceb18fd89c6f1af3da73258922378b1d2b836}
+          - {name: llvm, head: a0a5f649fe3ff5cf7b2e736495f70091ba954f5a, tree: 1a925773d4855833e6cf40945ab0ff3bcb0b1f5f}
+        compiler:
+          - {cxx: 'g++', cc: gcc}
+          - {cxx: 'clang++', cc: clang}
+    env:
+      BACKEND: ${{ matrix.backend.name }}
+      HEAD_SHA: ${{ matrix.backend.head }}
+      TREE_SHA: ${{ matrix.backend.tree }}
+      CXX: ${{ matrix.compiler.cxx }}
+      CC: ${{ matrix.compiler.cc }}
+    steps:
+      - name: Verify exact public source
+        run: |
+          set -euo pipefail
+          git init -q source
+          GIT_TERMINAL_PROMPT=0 git -C source -c credential.helper= fetch --no-tags --depth=1 "https://github.com/atto-lang/atto-source.$BACKEND.git" "$HEAD_SHA"
+          git -C source checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = "$HEAD_SHA"
+          test "$(git -C source rev-parse HEAD^{tree})" = "$TREE_SHA"
+      - name: Actual continuation allocations, races, replay and heap retirement
+        run: |
+          set -euo pipefail
+          if [ "$BACKEND" = forge ]; then
+            cmake -S source -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
+            cmake --build build --parallel 2 --target oresforge_select_continuation_admission_host oresforge_continuation_heap_retirement_host native_continuation_races_test native_continuation_transition_replay_test continuation_lifetime_reference continuation_lifetime_reference_ndebug
+            ctest --test-dir build -V --output-on-failure --no-tests=error -R '^(oresforge_select_continuation_admission_host|oresforge_continuation_heap_retirement_host|native_continuation_(races|transition_replay)_test|continuation_(lifetime|reclamation_progress)_v1(_optimized)?)$'
+          else
+            inc=source/src/main/cpp
+            flags=(-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread -I "$inc")
+            "$CC" -std=c11 -O2 -I "$inc" -c "$inc/oreslang/runtime/ActorOwnedI64Heap.c" -o heap.o
+            "$CXX" "${flags[@]}" source/tests/native_continuation_heap_retirement_test.cpp heap.o -o heap_test
+            ./heap_test
+            "$CXX" "${flags[@]}" -DATTO_LINKER_ALLOC_PROBE=1 -fno-builtin source/tests/native_select_continuation_admission_test.cpp -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=aligned_alloc -Wl,--wrap=posix_memalign -o admission
+            ./admission
+            for t in races transition_replay; do
+              "$CXX" "${flags[@]}" "source/tests/native_continuation_${t}_test.cpp" -o "$t"
+              "./$t"
+            done
+            "$CXX" "${flags[@]}" source/verification/formal/continuation_lifetime_v1.cpp -o lifetime
+            ./lifetime both
+            "$CXX" "${flags[@]}" -DNDEBUG source/verification/formal/continuation_lifetime_v1.cpp -o lifetime_release
+            ./lifetime_release both
+          fi
+      - name: Check shared mathematical release proof
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 source/verification/formal/continuation_release_rank_v2.smt2 > actual
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat > expected
+          diff -u expected actual
+          cat actual
+      - name: Full Forge integration
+        if: matrix.backend.name == 'forge'
+        run: |
+          set -euo pipefail
+          cmake --build build --parallel 2
+          ctest --test-dir build --output-on-failure --timeout 180 --no-tests=error
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Verify exact public Rust source
+        run: |
+          set -euo pipefail
+          git init -q source
+          GIT_TERMINAL_PROMPT=0 git -C source -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.rs.git d5496cdda086dbab84d7658aa85ac1a84afbae71
+          git -C source checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = d5496cdda086dbab84d7658aa85ac1a84afbae71
+          test "$(git -C source rev-parse HEAD^{tree})" = a122e98dd01de1a070aed8195519ce7ebdd31e3f
+      - name: Exact-head compiler and Wasm guest tests
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.85.1 --profile minimal --component clippy
+          export RUSTUP_TOOLCHAIN=1.85.1
+          cd source
+          node --test tests/verify-list-pattern-proof.test.mjs
+          ATTO_EXPECT_HEAD=d5496cdda086dbab84d7658aa85ac1a84afbae71 ATTO_EXPECT_TREE=a122e98dd01de1a070aed8195519ce7ebdd31e3f bash scripts/verify-list-pattern-guest.sh
