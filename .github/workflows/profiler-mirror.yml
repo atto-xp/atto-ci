@@ -1,0 +1,278 @@
+name: Exact profiler 14 mirrored qualification
+on:
+  push:
+    branches: ['ci/profiler-14-d50ad727-20261201']
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+    working-directory: source
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+      - name: Verify exact mirrored source tree and provenance
+        env:
+          EXPECTED_CARRIER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_CARRIER"
+          test "$(git rev-parse HEAD:source)" = "13f011d9b3abb24e6763906b2a1ee9114d13df6e"
+          printf '%s\n' "source_repo=atto-lang/atto-profiler.rs" "source_head=d50ad72713a12f8e0bbf198892dad1f1323ac81a" "source_base=016dbcc2b96c3ae40712fc12fa3da34f725f81aa" "source_tree=13f011d9b3abb24e6763906b2a1ee9114d13df6e" "carrier_head=$EXPECTED_CARRIER"
+      - run: rustc --version && cargo --version
+      - run: cargo test --locked
+      - run: cargo test --locked --release
+      - run: cargo check --locked --no-default-features
+      - name: Independent C ABI golden vector
+        run: |
+          for compiler in gcc clang; do
+            for opt in -O1 -O2; do
+              "$compiler" -std=c11 -Wall -Wextra -Werror "$opt" -fsanitize=undefined conformance/abi_golden.c -o /tmp/atto-abi-golden
+              /tmp/atto-abi-golden
+            done
+          done
+      - name: Independent JVM ABI golden vector
+        run: |
+          javac -version
+          javac -Xlint:all -Werror -d /tmp/atto-abi-jvm conformance/AbiGolden.java
+          java -cp /tmp/atto-abi-jvm AbiGolden
+          java -Xint -cp /tmp/atto-abi-jvm AbiGolden
+      - name: Independent Wasm ABI golden vectors
+        run: |
+          for opt in O0 O2; do
+            clang --target=wasm32 -std=c11 -Wall -Wextra -Werror "-$opt" -ffreestanding -fno-builtin -nostdlib -Wl,--no-entry -Wl,--export=emit_record -Wl,--export-memory conformance/abi_wasm.c -o /tmp/atto-abi.wasm
+            node conformance/abi_wasm.mjs /tmp/atto-abi.wasm
+          done
+      - name: Actual Wasm to JVM binary transfer
+        run: |
+          javac -Xlint:all -Werror -d /tmp/atto-abi-jvm conformance/AbiTransfer.java
+          for opt in O0 O2; do
+            clang --target=wasm32 -std=c11 -Wall -Wextra -Werror "-$opt" -ffreestanding -fno-builtin -nostdlib -Wl,--no-entry -Wl,--export=emit_record -Wl,--export-memory conformance/abi_wasm.c -o /tmp/atto-transfer.wasm
+            node conformance/abi_transfer.mjs /tmp/atto-transfer.wasm "/tmp/atto-transfer-$opt.bin"
+            java -cp /tmp/atto-abi-jvm AbiTransfer "/tmp/atto-transfer-$opt.bin"
+            java -Xint -cp /tmp/atto-abi-jvm AbiTransfer "/tmp/atto-transfer-$opt.bin"
+          done
+          cmp /tmp/atto-transfer-O0.bin /tmp/atto-transfer-O2.bin
+      - name: Independent native executable relocation oracle
+        run: |
+          for cc in gcc clang; do
+            for mode in pie exec; do
+              if [ "$mode" = pie ]; then flags=(-fPIE -pie); else flags=(-fno-pie -no-pie); fi
+              "$cc" -std=c11 -Wall -Wextra -Werror -O2 -fsanitize=undefined "${flags[@]}" conformance/elf_self.c -o /tmp/atto-elf-self
+              /tmp/atto-elf-self
+            done
+          done
+      - name: Actual Wasm to Rust codec and allocation ledger
+        run: |
+          for opt in O0 O2; do
+            cargo run --locked --quiet --example verify_abi_transfer -- "/tmp/atto-transfer-$opt.bin"
+            cargo run --locked --quiet --release --example verify_abi_transfer -- "/tmp/atto-transfer-$opt.bin"
+          done
+      - name: Shared scalar policy vector oracle (reference only)
+        run: node conformance/perf_policy_vectors.mjs
+      - name: Bounded sampling algorithm differential (reference only)
+        run: node conformance/sampling_equivalence.mjs
+      - name: Independent fixed-storage reference
+        run: |
+          set -euo pipefail
+          for compiler in gcc clang; do
+            for opt in -O0 -O2; do
+              "$compiler" -std=c11 -Wall -Wextra -Werror "$opt" -fsanitize=undefined conformance/owner_capture.c -o /tmp/atto-owner-capture
+              /tmp/atto-owner-capture
+            done
+          done
+      - name: Actual native and Wasm call-count reference transfer
+        run: |
+          set -euo pipefail
+          for cc in gcc clang; do
+            for opt in O0 O2; do
+              "$cc" -std=c11 -Wall -Wextra -Werror "-$opt" -DNATIVE -fsanitize=undefined -fno-sanitize-recover=all conformance/call_counts_reference.c -o /tmp/atto-count-native
+              /tmp/atto-count-native > "/tmp/atto-count-$cc-$opt.bin"
+            done
+          done
+          for opt in O0 O2; do
+            clang --target=wasm32 -std=c11 -Wall -Wextra -Werror "-$opt" -ffreestanding -fno-builtin -nostdlib -Wl,--no-entry -Wl,--export=emit_counts -Wl,--export-memory conformance/call_counts_reference.c -o /tmp/atto-count.wasm
+            node conformance/call_counts_transfer.mjs /tmp/atto-count.wasm "/tmp/atto-count-wasm-$opt.bin"
+          done
+          for f in /tmp/atto-count-*.bin; do
+            cmp /tmp/atto-count-gcc-O0.bin "$f"
+            cargo run --locked --quiet --example verify_call_counts_transfer -- "$f"
+            cargo run --locked --quiet --release --example verify_call_counts_transfer -- "$f"
+          done
+      - name: Verify observed JS compiled-guest replay fixture
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          root = pathlib.Path("conformance")
+          receipt = json.loads((root / "js_call_counts_observed.receipt.json").read_text())
+          raw = bytes.fromhex((root / "js_call_counts_observed.hex").read_text())
+          assert len(raw) == 64
+          assert raw.hex() == receipt["hex"]
+          assert hashlib.sha256(raw).hexdigest() == receipt["frame_sha256"]
+          assert receipt["frame_sha256"] == "6e1da9faf605410d76861769f7cedaa768107543db546ff768f9643e38057fa6"
+          PY
+          cargo test --locked --test js_call_counts_replay
+          cargo test --locked --release --test js_call_counts_replay
+  recorder-loom:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact mirrored source tree and provenance
+        env:
+          EXPECTED_CARRIER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_CARRIER"
+          test "$(git rev-parse HEAD:source)" = "13f011d9b3abb24e6763906b2a1ee9114d13df6e"
+          printf '%s\n' "source_repo=atto-lang/atto-profiler.rs" "source_head=d50ad72713a12f8e0bbf198892dad1f1323ac81a" "source_base=016dbcc2b96c3ae40712fc12fa3da34f725f81aa" "source_tree=13f011d9b3abb24e6763906b2a1ee9114d13df6e" "carrier_head=$EXPECTED_CARRIER"
+      - name: Verify production configuration remains dependency free
+        run: |
+          cargo test --locked
+          cargo check --locked --no-default-features
+      - name: Resolve isolated verifier dependencies
+        run: |
+          cargo generate-lockfile --manifest-path formal/loom-recorder/Cargo.toml
+          echo '95da524ac57efde7530d205f9ca2b944088a9f304bf2d7b1535e2e8bf202a1db  formal/loom-recorder/Cargo.lock' | sha256sum --check --strict
+      - name: Explore bounded Loom schedules
+        run: cargo test --locked --release --manifest-path formal/loom-recorder/Cargo.toml -- --nocapture --test-threads=1
+  call-counts-smt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact mirrored source tree and provenance
+        env:
+          EXPECTED_CARRIER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_CARRIER"
+          test "$(git rev-parse HEAD:source)" = "13f011d9b3abb24e6763906b2a1ee9114d13df6e"
+          printf '%s\n' "source_repo=atto-lang/atto-profiler.rs" "source_head=d50ad72713a12f8e0bbf198892dad1f1323ac81a" "source_base=016dbcc2b96c3ae40712fc12fa3da34f725f81aa" "source_tree=13f011d9b3abb24e6763906b2a1ee9114d13df6e" "carrier_head=$EXPECTED_CARRIER"
+      - name: Install symbolic solver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 -version
+      - name: Check five invariants and three mutation witnesses
+        run: |
+          set -euo pipefail
+          z3 -T:30 -smt2 formal/call_counts.smt2 > /tmp/atto-count-smt.out
+          cat /tmp/atto-count-smt.out
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat > /tmp/atto-count-smt.expected
+          diff -u /tmp/atto-count-smt.expected /tmp/atto-count-smt.out
+      - name: Check full-width counter arithmetic
+        run: |
+          set -euo pipefail
+          git hash-object formal/call_counts_bv.smt2
+          z3 -T:30 -smt2 formal/call_counts_bv.smt2 > /tmp/atto-count-bv.out
+          cat /tmp/atto-count-bv.out
+          printf '%s\n' unsat unsat unsat unsat sat sat > /tmp/atto-count-bv.expected
+          diff -u /tmp/atto-count-bv.expected /tmp/atto-count-bv.out
+      - name: Check full-capacity frame geometry and commit invariant
+        run: |
+          set -euo pipefail
+          git hash-object formal/frame_geometry.smt2
+          z3 -T:30 -smt2 formal/frame_geometry.smt2 > /tmp/atto-frame-geometry.out
+          cat /tmp/atto-frame-geometry.out
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat > /tmp/atto-frame-geometry.expected
+          diff -u /tmp/atto-frame-geometry.expected /tmp/atto-frame-geometry.out
+      - name: Execute all inventory sizes and maximum-frame negative controls
+        run: cargo test --locked --test frame_capacity
+  owner-capture-smt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact mirrored source tree and provenance
+        env:
+          EXPECTED_CARRIER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_CARRIER"
+          test "$(git rev-parse HEAD:source)" = "13f011d9b3abb24e6763906b2a1ee9114d13df6e"
+          printf '%s\n' "source_repo=atto-lang/atto-profiler.rs" "source_head=d50ad72713a12f8e0bbf198892dad1f1323ac81a" "source_base=016dbcc2b96c3ae40712fc12fa3da34f725f81aa" "source_tree=13f011d9b3abb24e6763906b2a1ee9114d13df6e" "carrier_head=$EXPECTED_CARRIER"
+      - name: Install solver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 -version
+      - name: Check six invariants and two negative controls
+        run: |
+          set -euo pipefail
+          z3 -T:30 -smt2 formal/owner_capture_transition.smt2 > /tmp/owner-capture-smt.out
+          cat /tmp/owner-capture-smt.out
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat > /tmp/owner-capture-smt.expected
+          diff -u /tmp/owner-capture-smt.expected /tmp/owner-capture-smt.out
+  allocator-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify exact mirrored source tree and provenance
+        env:
+          EXPECTED_CARRIER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_CARRIER"
+          test "$(git rev-parse HEAD:source)" = "13f011d9b3abb24e6763906b2a1ee9114d13df6e"
+          printf '%s\n' "source_repo=atto-lang/atto-profiler.rs" "source_head=d50ad72713a12f8e0bbf198892dad1f1323ac81a" "source_base=016dbcc2b96c3ae40712fc12fa3da34f725f81aa" "source_tree=13f011d9b3abb24e6763906b2a1ee9114d13df6e" "carrier_head=$EXPECTED_CARRIER"
+      - name: Debug and optimized allocation audit
+        run: |
+          cargo test --locked --test zero_alloc_primitives
+          cargo test --locked --release --test zero_alloc_primitives
+      - name: Reference core without default std feature
+        run: |
+          cargo check --locked --no-default-features
+          cargo test --locked --no-default-features --test zero_alloc_primitives
+          cargo test --locked --release --no-default-features --test zero_alloc_primitives
+  decoder-kani:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        harness: [canonical_header_full_width_rows, valid_two_row_success_nonvacuous, partition_one_row_length, partition_two_row_length, partition_truncated_header, partition_noncanonical_length]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact mirrored source tree and provenance
+        env:
+          EXPECTED_CARRIER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_CARRIER"
+          test "$(git rev-parse HEAD:source)" = "13f011d9b3abb24e6763906b2a1ee9114d13df6e"
+          printf '%s\n' "source_repo=atto-lang/atto-profiler.rs" "source_head=d50ad72713a12f8e0bbf198892dad1f1323ac81a" "source_base=016dbcc2b96c3ae40712fc12fa3da34f725f81aa" "source_tree=13f011d9b3abb24e6763906b2a1ee9114d13df6e" "carrier_head=$EXPECTED_CARRIER"
+      - name: Execute ordinary regression
+        run: cargo test --locked --test decoder_contract
+      - name: Install pinned Kani verifier
+        run: |
+          cargo install --locked kani-verifier --version 0.68.0
+          cargo kani setup
+          cargo kani --version
+      - name: Model check actual decoder with unwinding assertions enabled
+        env:
+          HARNESS: ${{ matrix.harness }}
+        run: cargo kani --tests --harness "$HARNESS" --cbmc-args --unwindset memcmp.0:72
