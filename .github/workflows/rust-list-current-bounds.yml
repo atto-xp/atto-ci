@@ -1,0 +1,36 @@
+name: Current Rust List guest and bounds proof
+on:
+  push:
+    branches: ['ci/rust-list-current-bounds-20261130']
+permissions: {}
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Verify exact public source and new proof blob
+        run: |
+          set -euo pipefail
+          git init -q source
+          GIT_TERMINAL_PROMPT=0 git -C source -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.rs.git 9f9b66421e713c78c379ca24786071e3ae2e0e73
+          git -C source checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = 9f9b66421e713c78c379ca24786071e3ae2e0e73
+          test "$(git -C source rev-parse HEAD^{tree})" = a7b2993ac386dc39cba72c72f3fab227ce09da30
+          test "$(git -C source hash-object tests/formal/list-pattern-bounds.smt2)" = 0103d0a1d83729c090bf2bfc94422caebe576c96
+      - name: Execute bounded arithmetic proof
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 source/tests/formal/list-pattern-bounds.smt2 > actual
+          printf '%s\n' unsat unsat unsat unsat sat sat > expected
+          diff -u expected actual
+          cat actual
+      - name: Execute exact-head Rust compiler, strict lints and emitted Wasm
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.85.1 --profile minimal --component clippy
+          export RUSTUP_TOOLCHAIN=1.85.1
+          cd source
+          node --test tests/verify-list-pattern-proof.test.mjs
+          ATTO_EXPECT_HEAD=9f9b66421e713c78c379ca24786071e3ae2e0e73 ATTO_EXPECT_TREE=a7b2993ac386dc39cba72c72f3fab227ce09da30 bash scripts/verify-list-pattern-guest.sh
