@@ -1,0 +1,113 @@
+name: Forge exact-head compact cleanup sealed-field qualification
+on: [push, workflow_dispatch]
+permissions: {}
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: compact
+            head: 711ffd390141e31199451b7a50b967214f8291c0
+            tree: fd3e2086123b351cab643c9cb136e1a50e140c72
+          - lane: sealed
+            head: d3b872e0d04be1e95424321cb708d7c02f7f94b7
+            tree: 71a1f12d1ed3027035b8d61ad107a3c64f52220e
+    steps:
+      - name: Fetch exact public source without credentials
+        env:
+          HEAD_SHA: ${{ matrix.head }}
+          TREE_SHA: ${{ matrix.tree }}
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+          git init source
+          git -C source -c credential.helper= -c http.extraheader= fetch --depth=1 --no-tags https://github.com/atto-lang/atto-source.forge.git "$HEAD_SHA"
+          git -C source checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = "$HEAD_SHA"
+          test "$(git -C source rev-parse HEAD^{tree})" = "$TREE_SHA"
+          git -C source log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
+      - name: Compact compiler and native guest regression
+        if: matrix.lane == 'compact'
+        run: |
+          set -euo pipefail
+          cd source
+          cmake -S . -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Debug -DATTO_FORGE_SANITIZERS=ON
+          cmake --build "$RUNNER_TEMP/build" --target compact_scalar_chain_test compact_binding_sequence_test compact_call_immediate_test --parallel 2
+          bash verification/compact-scalar-chain.sh "$RUNNER_TEMP/build"
+          bash verification/compact-binding-sequence.sh "$RUNNER_TEMP/build"
+          bash verification/compact-call-immediate.sh "$RUNNER_TEMP/build"
+          cmake -S . -B "$RUNNER_TEMP/clang" -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Debug -DATTO_FORGE_SANITIZERS=ON
+          cmake --build "$RUNNER_TEMP/clang" --target compact_scalar_chain_test compact_binding_sequence_test compact_call_immediate_test --parallel 2
+          bash verification/compact-scalar-chain.sh "$RUNNER_TEMP/clang"
+          bash verification/compact-binding-sequence.sh "$RUNNER_TEMP/clang"
+          bash verification/compact-call-immediate.sh "$RUNNER_TEMP/clang"
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 -T:60 verification/formal/ordered-and-neutral-prefix.smt2 | tee "$RUNNER_TEMP/prefix-proof"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/prefix-proof"
+          z3 -T:60 verification/formal/ordered-scalar-chain.smt2 | tee "$RUNNER_TEMP/chain-proof"
+          grep -E '^(sat|unsat|unknown)
+      - name: Compiler cleanup map native and SMT
+        if: matrix.lane == 'cleanup'
+        run: |
+          set -euo pipefail
+          cd source
+          for cxx in g++ clang++; do
+            "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -Icompiler tests/native_cleanup_capture_map_parity.cpp -o "$RUNNER_TEMP/map"
+            "$RUNNER_TEMP/map" | grep -Fx 'CLEANUP_CAPTURE_MAP_PARITY comparisons=1253545'
+          done
+          clang++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Icompiler tests/native_cleanup_capture_map_parity.cpp -o "$RUNNER_TEMP/map"
+          "$RUNNER_TEMP/map" | grep -Fx 'CLEANUP_CAPTURE_MAP_PARITY comparisons=1253545'
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 verification/cleanup-capture-map-v1.smt2 | tee "$RUNNER_TEMP/map-smt.log"
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/map-smt.log"
+          git diff --exit-code HEAD --
+      - name: Sealed field reference matrix
+        if: matrix.lane == 'sealed'
+        run: |
+          set -euo pipefail
+          cd source
+          for cxx in g++ clang++; do
+            for opt in -O1 -O2; do
+              "$cxx" -std=c++20 "$opt" -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie formal/actor_sealed_field_reference.cpp -o "$RUNNER_TEMP/reference"
+              ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/reference" | tee "$RUNNER_TEMP/actual"
+              printf '%s\n' 'SEALED_FIELD_CPP_REFERENCE cases=281670 accepted=9035 rejected=272635' | diff - "$RUNNER_TEMP/actual"
+            done
+          done
+          git diff --exit-code HEAD --
+ "$RUNNER_TEMP/chain-proof" > "$RUNNER_TEMP/chain-actual"
+          printf '%s\n' unsat unsat sat sat sat | diff - "$RUNNER_TEMP/chain-actual"
+          git diff --exit-code HEAD --
+      - name: Compiler cleanup map native and SMT
+        if: matrix.lane == 'cleanup'
+        run: |
+          set -euo pipefail
+          cd source
+          for cxx in g++ clang++; do
+            "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -Icompiler tests/native_cleanup_capture_map_parity.cpp -o "$RUNNER_TEMP/map"
+            "$RUNNER_TEMP/map" | grep -Fx 'CLEANUP_CAPTURE_MAP_PARITY comparisons=1253545'
+          done
+          clang++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Icompiler tests/native_cleanup_capture_map_parity.cpp -o "$RUNNER_TEMP/map"
+          "$RUNNER_TEMP/map" | grep -Fx 'CLEANUP_CAPTURE_MAP_PARITY comparisons=1253545'
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 verification/cleanup-capture-map-v1.smt2 | tee "$RUNNER_TEMP/map-smt.log"
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/map-smt.log"
+          git diff --exit-code HEAD --
+      - name: Sealed field reference matrix
+        if: matrix.lane == 'sealed'
+        run: |
+          set -euo pipefail
+          cd source
+          for cxx in g++ clang++; do
+            for opt in -O1 -O2; do
+              "$cxx" -std=c++20 "$opt" -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie formal/actor_sealed_field_reference.cpp -o "$RUNNER_TEMP/reference"
+              ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/reference" | tee "$RUNNER_TEMP/actual"
+              printf '%s\n' 'SEALED_FIELD_CPP_REFERENCE cases=281670 accepted=9035 rejected=272635' | diff - "$RUNNER_TEMP/actual"
+            done
+          done
+          git diff --exit-code HEAD --
