@@ -1,0 +1,28 @@
+name: AttoXP public compiler replay admission
+on:
+  push:
+    branches: ['ci/attoxp-delivery-public-20261205-1845']
+permissions:
+  contents: read
+jobs:
+  js:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Public exact-tree replay, no credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          work="$(mktemp -d)"
+          git init "$work"
+          git -C "$work" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.js.git 4ac30f737d96255a6822e51d0884667bb9e589de
+          git -C "$work" checkout --detach FETCH_HEAD
+          cd "$work"
+          test "$(git rev-parse HEAD)" = 4ac30f737d96255a6822e51d0884667bb9e589de
+          test "$(git rev-parse 'HEAD^{tree}')" = 7872ac4b1da3e334ccbdf8811121cc98c22871db
+          test "$(git hash-object --no-filters contracts/attoxp-delivery-v1/admission.atto)" = bc8464391d7019722a81f5de32646a8b40d7e7b9
+          node --version
+          node --test tests/attoxp-delivery-v1.test.mjs | tee "$RUNNER_TEMP/attoxp-delivery.log"
+          grep -F 'ATTOXP_DELIVERY_JS_PASS cases=42 mutants=5' "$RUNNER_TEMP/attoxp-delivery.log"
+          git diff --exit-code HEAD
