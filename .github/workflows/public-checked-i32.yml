@@ -1,0 +1,96 @@
+name: Public exact-tree checked i32 qualification
+on:
+  push:
+    branches: ['ci/public-checked-i32-20261209']
+permissions: {}
+jobs:
+  java:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Execute public Java interval helper
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          work="$(mktemp -d)"
+          git init "$work"
+          git -C "$work" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.java.git 5f367f271c34e02589d91dfa4073699fa4e72db9
+          git -C "$work" checkout --detach FETCH_HEAD
+          cd "$work"
+          test "$(git rev-parse HEAD)" = 5f367f271c34e02589d91dfa4073699fa4e72db9
+          test "$(git rev-parse 'HEAD^{tree}')" = cd0b331ae29b69f9e5f6dda835ad7e16041112f4
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32IntervalMeet.java)" = acfe2d9892d305ffdd6b7b72481ca16d343871fc
+          test "$(git hash-object src/test/java/dev/oreslang/compiler/CheckedI32IntervalMeetDifferential.java)" = 152dc3e4706ce8cb4dc118fdbb72925f98a57129
+          javac -version
+          mkdir -p "$RUNNER_TEMP/meet-classes"
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/meet-classes" src/main/java/dev/oreslang/compiler/CheckedI32IntervalMeet.java src/test/java/dev/oreslang/compiler/CheckedI32IntervalMeetDifferential.java
+          java -cp "$RUNNER_TEMP/meet-classes" dev.oreslang.compiler.CheckedI32IntervalMeetDifferential | tee "$RUNNER_TEMP/meet.log"
+          grep -Fx 'JAVA_I32_INTERVAL_MEET_PASS configurations=23256 points=147288 empty=8092 boundary=3240' "$RUNNER_TEMP/meet.log"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
+  proofs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Install Z3
+        run: sudo apt-get update -qq && sudo apt-get install -y z3
+      - name: Execute all public exact-blob models
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          work="$(mktemp -d)"
+          git init "$work"
+          git -C "$work" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 40aaf49dc75770da5ff38cfd3c04e27dc294ca5f
+          git -C "$work" checkout --detach FETCH_HEAD
+          cd "$work"
+          test "$(git rev-parse HEAD)" = 40aaf49dc75770da5ff38cfd3c04e27dc294ca5f
+          test "$(git rev-parse 'HEAD^{tree}')" = 4861c83e7acda56654308be5c96dd5ef9cc3d7a2
+          z3 -version
+          check() {
+            local file="$1" blob="$2" expected="$3" output actual
+            test "$(git hash-object "$file")" = "$blob"
+            output="$(timeout 30s z3 -smt2 "$file")"
+            printf '%s\n' "$output"
+            actual="$(printf '%s\n' "$output" | grep -Ex 'sat|unsat|unknown' | paste -sd ' ' -)"
+            test "$actual" = "$expected"
+            printf 'SMT_MODEL_PASS %s %s\n' "$file" "$blob"
+          }
+          check proofs/checked-i32-endpoint-factors-v1.smt2 c29eebbda6b0a4757d811b9b8323f24e4277edf9 'unsat unsat unsat unsat sat sat'
+          check proofs/checked-i32-interval-hull-v1.smt2 3973ffacd49a8f676baf3fe8e6f72ab3f8ee04e2 'unsat unsat unsat sat'
+          check proofs/checked-i32-atomic-refinement-v1.smt2 6d5dc4a2596741fafd00657f4a2c8e3522b66b1b 'unsat unsat unsat unsat unsat unsat sat sat'
+          check proofs/checked-i32-short-circuit-v1.smt2 cecc639fcbce8876dc2446aeac4bc54313a83436 'unsat unsat unsat unsat unsat sat sat sat'
+          check proofs/checked-i32-negative-literal-v1.smt2 607b6cff7ee70658e131e28fe8b3318d32ecaf89 'unsat unsat unsat sat sat'
+          check proofs/checked-i32-sequential-path-join-v1.smt2 f64c8ec9d1ef227aee68661733e5c033b778b779 'unsat unsat unsat unsat sat sat'
+          check proofs/checked-i32-explicit-bottom-v1.smt2 a7994496c111a8f86a6a602feab56cd67f90dca1 'unsat unsat unsat unsat unsat sat sat'
+          check proofs/checked-i32-disequality-meet-v1.smt2 00d6231493440129c0965519f1d6d89da345d512 'unsat unsat unsat unsat sat sat'
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
+          echo 'CHECKED_I32_SMT_PASS obligations=34 controls=16'
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Execute public exact-tree native tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          work="$(mktemp -d)"
+          git init "$work"
+          git -C "$work" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.rs.git e2e844c9fa115210161fe60307065c42fa4afc57
+          git -C "$work" checkout --detach FETCH_HEAD
+          cd "$work"
+          test "$(git rev-parse HEAD)" = e2e844c9fa115210161fe60307065c42fa4afc57
+          test "$(git rev-parse 'HEAD^{tree}')" = 1e7484d05a1c1ced662d7a1e28bc4e06a48cfa9f
+          rustc --version
+          cargo --version
+          test "$(git hash-object native/tests/fixtures/checked-i32-guard-boundary-matrix-v1.json)" = 55976da3e81412321747a07e8318585d3fa3c340
+          ulimit -c 0
+          cargo fmt --manifest-path native/Cargo.toml --all -- --check
+          cargo test --locked --manifest-path native/Cargo.toml --test checked_i32_guard_boundary_matrix --test checked_i32_square_boundary -- --nocapture | tee "$RUNNER_TEMP/matrix.log"
+          grep -Fx 'RUST_I32_GUARD_MATRIX_PASS values=327 traps=3 static_denials=2' "$RUNNER_TEMP/matrix.log"
+          grep -Fx 'CHECKED_I32_SQUARE_BOUNDARY_PASS values=37 traps=2 static_denials=1' "$RUNNER_TEMP/matrix.log"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
