@@ -1,0 +1,80 @@
+name: Public exact-tree checked i32 qualification
+on:
+  push:
+    branches: ['ci/public-checked-i32-20261209']
+  pull_request:
+    paths: ['.github/workflows/public-checked-i32.yml']
+permissions: {}
+jobs:
+  java:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.id == github.repository_id
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Execute public Java interval helper
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          work="$(mktemp -d)"
+          git init "$work"
+          git -C "$work" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.java.git 8bc905df951cd7316396ee686972af17824f84ec
+          git -C "$work" checkout --detach FETCH_HEAD
+          cd "$work"
+          test "$(git rev-parse HEAD)" = 8bc905df951cd7316396ee686972af17824f84ec
+          test "$(git rev-parse 'HEAD^{tree}')" = 4836a6030519691ca09afb848779695ffdf2f56a
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32IntervalMeet.java)" = acfe2d9892d305ffdd6b7b72481ca16d343871fc
+          test "$(git hash-object src/test/java/dev/oreslang/compiler/CheckedI32IntervalMeetDifferential.java)" = 152dc3e4706ce8cb4dc118fdbb72925f98a57129
+          javac -version
+          mkdir -p "$RUNNER_TEMP/meet-classes"
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/meet-classes" src/main/java/dev/oreslang/compiler/CheckedI32IntervalMeet.java src/test/java/dev/oreslang/compiler/CheckedI32IntervalMeetDifferential.java
+          java -cp "$RUNNER_TEMP/meet-classes" dev.oreslang.compiler.CheckedI32IntervalMeetDifferential | tee "$RUNNER_TEMP/meet.log"
+          grep -Fx 'JAVA_I32_INTERVAL_MEET_PASS configurations=23256 points=147288 empty=8092 boundary=3240' "$RUNNER_TEMP/meet.log"
+          test "$(git hash-object src/test/java/dev/oreslang/compiler/CheckedI32IntervalCompositionDifferential.java)" = 6b03f5dcfeb1334dd2a8b138e080fcb7f309c08f
+          javac -Xlint:all -Werror -cp "$RUNNER_TEMP/meet-classes" -d "$RUNNER_TEMP/meet-classes" src/test/java/dev/oreslang/compiler/CheckedI32IntervalCompositionDifferential.java
+          java -cp "$RUNNER_TEMP/meet-classes" dev.oreslang.compiler.CheckedI32IntervalCompositionDifferential | tee "$RUNNER_TEMP/composition.log"
+          grep -Fx 'JAVA_I32_INTERVAL_COMPOSITION_PASS configurations=196020 points=718740 selected=179685 bottom=121735 conservative=5152' "$RUNNER_TEMP/composition.log"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
+  proofs:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.id == github.repository_id
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Install Z3
+        run: sudo apt-get update -qq && sudo apt-get install -y z3
+      - name: Execute all public exact-blob models
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          work="$(mktemp -d)"
+          git init "$work"
+          git -C "$work" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 4b5d6da949acd8c37e7aad7c771b775538eb0161
+          git -C "$work" checkout --detach FETCH_HEAD
+          cd "$work"
+          test "$(git rev-parse HEAD)" = 4b5d6da949acd8c37e7aad7c771b775538eb0161
+          test "$(git rev-parse 'HEAD^{tree}')" = cc24099ba441a8516bd64eea552f9b570a646af7
+          z3 -version
+          check() {
+            local file="$1" blob="$2" expected="$3" output actual
+            test "$(git hash-object "$file")" = "$blob"
+            output="$(timeout 30s z3 -smt2 "$file")"
+            printf '%s\n' "$output"
+            actual="$(printf '%s\n' "$output" | grep -Ex 'sat|unsat|unknown' | paste -sd ' ' -)"
+            test "$actual" = "$expected"
+            printf 'SMT_MODEL_PASS %s %s\n' "$file" "$blob"
+          }
+          check proofs/checked-i32-endpoint-factors-v1.smt2 c29eebbda6b0a4757d811b9b8323f24e4277edf9 'unsat unsat unsat unsat sat sat'
+          check proofs/checked-i32-interval-hull-v1.smt2 3973ffacd49a8f676baf3fe8e6f72ab3f8ee04e2 'unsat unsat unsat sat'
+          check proofs/checked-i32-atomic-refinement-v1.smt2 6d5dc4a2596741fafd00657f4a2c8e3522b66b1b 'unsat unsat unsat unsat unsat unsat sat sat'
+          check proofs/checked-i32-short-circuit-v1.smt2 cecc639fcbce8876dc2446aeac4bc54313a83436 'unsat unsat unsat unsat unsat sat sat sat'
+          check proofs/checked-i32-negative-literal-v1.smt2 607b6cff7ee70658e131e28fe8b3318d32ecaf89 'unsat unsat unsat sat sat'
+          check proofs/checked-i32-sequential-path-join-v1.smt2 f64c8ec9d1ef227aee68661733e5c033b778b779 'unsat unsat unsat unsat sat sat'
+          check proofs/checked-i32-explicit-bottom-v1.smt2 a7994496c111a8f86a6a602feab56cd67f90dca1 'unsat unsat unsat unsat unsat sat sat'
+          check proofs/checked-i32-disequality-meet-v1.smt2 00d6231493440129c0965519f1d6d89da345d512 'unsat unsat unsat unsat sat sat'
+          check proofs/checked-i32-composition-v1.smt2 c2c790e33c9c4a6068fb2fc28e620978b9823920 'unsat unsat unsat unsat sat sat'
+          check proofs/checked-i32-cartesian-feasibility-v1.smt2 dc8328b211032603d3e65edde498ef9bd0ed17ed 'unsat unsat unsat unsat unsat unsat sat sat'
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
+          echo 'CHECKED_I32_SMT_PASS obligations=44 controls=20'
