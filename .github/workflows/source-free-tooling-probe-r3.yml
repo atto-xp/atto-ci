@@ -1,0 +1,17 @@
+name: Source-free tooling runner admission r3
+on:
+  push:
+    branches: [ci/source-free-tooling-probe-20261210-r3]
+permissions: {}
+jobs:
+  admission:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Compile and execute independent Rust smoke
+        run: |
+          set -eu
+          rustc --version
+          printf '%s\n' 'fn main() { assert_eq!(2u64.checked_add(3), Some(5)); println!("SOURCE_FREE_TOOLING_PROBE_PASS"); }' > "$RUNNER_TEMP/probe.rs"
+          rustc "$RUNNER_TEMP/probe.rs" -o "$RUNNER_TEMP/probe"
+          "$RUNNER_TEMP/probe"
