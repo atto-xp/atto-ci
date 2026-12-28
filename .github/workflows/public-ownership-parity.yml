@@ -34,7 +34,11 @@ jobs:
           mkdir -p "$root/home" "$root/source"
           clean=(env -i PATH="$PATH" HOME="$root/home" XDG_CONFIG_HOME="$root/home" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0)
           repo="atto-lang/atto-source.$BACKEND"
-          "${clean[@]}" curl --fail --silent --show-error --max-time 20 "https://api.github.com/repos/$repo" | jq -e --argjson id "$REPO_ID" '.private == false and .visibility == "public" and .id == $id' >/dev/null
+          for _try in 1 2 3 4 5; do
+            if "${clean[@]}" curl --fail --silent --show-error --max-time 20 "https://api.github.com/repos/$repo" | jq -e --argjson id "$REPO_ID" '.private == false and .visibility == "public" and .id == $id' >/dev/null; then break; fi
+            [ "$_try" = 5 ] && exit 1
+            sleep $(( _try * 10 ))
+          done
           cd "$root/source"
           "${clean[@]}" git init -q
           "${clean[@]}" git -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 "https://github.com/$repo.git" "$SOURCE_SHA"
