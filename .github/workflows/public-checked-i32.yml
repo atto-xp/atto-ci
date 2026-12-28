@@ -1,4 +1,4 @@
-name: Public exact-tree checked i32 qualification
+name: Public exact-tree checked i32 qualification # re-trigger
 on:
   push:
     branches: ['ci/public-checked-i32-20261209']
