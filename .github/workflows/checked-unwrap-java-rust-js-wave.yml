@@ -106,15 +106,15 @@ jobs:
         run: |
           set -euo pipefail
           git init source
-          git -C source -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.js.git 786ac77692e895b536ed8f155d6b3d77cfc4654f
+          git -C source -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.js.git 381bb994b58cd011f3bbedf618946fca98642f66
           git -C source -c core.hooksPath=/dev/null checkout --detach FETCH_HEAD
-          test "$(git -C source rev-parse HEAD)" = 786ac77692e895b536ed8f155d6b3d77cfc4654f
-          test "$(git -C source rev-parse HEAD^{tree})" = 11b1892f2c7d3ad0b6d193bf63464ddcc0a3f69b
-          test "$(git -C source write-tree)" = 11b1892f2c7d3ad0b6d193bf63464ddcc0a3f69b
-          test "$(git -C source hash-object tests/shared-checked-unwrap-v6-remaining-guests.test.mjs)" = f80baf4a2e397200dbce4862d2a3bb2a41754ccb
+          test "$(git -C source rev-parse HEAD)" = 381bb994b58cd011f3bbedf618946fca98642f66
+          test "$(git -C source rev-parse HEAD^{tree})" = 31f03756bc13b5df54d0a441055df6abc8779c11
+          test "$(git -C source write-tree)" = 31f03756bc13b5df54d0a441055df6abc8779c11
+          test "$(git -C source hash-object tests/shared-checked-unwrap-v6-remaining-guests.test.mjs)" = 556a8f619e6e7e5fb65e1eb38a7bb47a1a7aaf44
           git -C source diff --quiet HEAD --
           test -z "$(git -C source ls-files --others --exclude-standard)"
-          echo 'EXACT_PUBLIC_SOURCE|atto-source.js|786ac77692e895b536ed8f155d6b3d77cfc4654f|11b1892f2c7d3ad0b6d193bf63464ddcc0a3f69b'
+          echo 'EXACT_PUBLIC_SOURCE|atto-source.js|381bb994b58cd011f3bbedf618946fca98642f66|31f03756bc13b5df54d0a441055df6abc8779c11'
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
