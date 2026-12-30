@@ -1,0 +1,25 @@
+name: Receiver checks
+on: push
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            git -C "$1" rev-parse HEAD^{tree}
+          }
+          fetch source.forge da368e2d5a6565bf14710ab4a39fdb7158690fd7
+          fetch platform-conformance fd6bb90a5508e2a0f3c71de91b6e1f8653b97d2a
+          cd source.forge
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --target oresforge_static_dispatch_aot_verifier --parallel 2
+          c++ -std=c++20 -Wall -Wextra -Werror -I. verification/implicit_receiver.cpp build/liboresforge_core.a -o build/probe
+          bash verification/implicit_receiver.sh build/probe ../platform-conformance/fixtures/implicit-receiver-v1
+          ctest --test-dir build -R '^oresforge_static_dispatch_aot_' --output-on-failure --no-tests=error
