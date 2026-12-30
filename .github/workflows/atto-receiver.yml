@@ -1,0 +1,52 @@
+name: Receiver checks
+on: push
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            git -C "$1" rev-parse HEAD^{tree}
+          }
+          fetch source.forge 6486ad9073167cad72da470259d3170d429b4242
+          fetch platform-conformance fd6bb90a5508e2a0f3c71de91b6e1f8653b97d2a
+          cd source.forge
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --target oresforge_static_dispatch_aot_verifier --parallel 2
+          cat >"$RUNNER_TEMP/test.sh" <<'SH'
+          set -euo pipefail
+          verifier=$(realpath "$1")
+          corpus=$(realpath "$2")
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          cd "$temp"
+          echo 'extern long oresforge_entry(void); int main(void){return oresforge_entry()==42?0:1;}' > host.c
+          for name in private-helper arity family-over-free index-binder-does-not-leak scoped-shadow-does-not-leak sibling-branch-shadow; do
+            "$verifier" "$corpus/$name.atto" --check-42
+            "$verifier" "$corpus/$name.atto" --asm >guest.s
+            cc host.c guest.s -o guest
+            ./guest
+            echo "PASS $name"
+          done
+          reject() {
+            local rc=0
+            "$verifier" "$1" --asm >out 2>err || rc=$?
+            cat err
+            test "$rc" = 1
+            test ! -s out
+            grep -Fq "$2" err
+          }
+          reject "$corpus/wrong-arity-no-free-fallback.atto" 'wrong implicit call arity'
+          for name in shadowed-parameter scoped-shadow-in-branch nested-branch-shadow index-binder-shadows-in-loop; do
+            reject "$corpus/$name.atto" 'unqualified method call is shadowed'
+          done
+          SH
+          bash "$RUNNER_TEMP/test.sh" build/oresforge_static_dispatch_aot_verifier ../platform-conformance/fixtures/implicit-receiver-v1
+          ctest --test-dir build -R '^oresforge_static_dispatch_aot_' --output-on-failure --no-tests=error
