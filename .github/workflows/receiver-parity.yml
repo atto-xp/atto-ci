@@ -1,0 +1,21 @@
+name: Receiver JS
+on: push
+permissions: {}
+jobs:
+  js:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth 1 https://github.com/atto-lang/atto-source."$1".git "$2"
+            git -C "$1" checkout -q --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            test "$(git -C "$1" rev-parse HEAD^{tree})" = "$3"
+          }
+          fetch js ede2af76ea2fafed75b44082083dacd37a7c516c 0cd2d53dcd1774b0cbac557e2306dab7964bbe06
+          cd js
+          node --version
+          node --test tests/class-receiver-calls.test.mjs tests/program-*v2.test.mjs tests/class-methods-compat-v1.test.mjs tests/final-receiver.test.mjs tests/scalar-receiver.test.mjs
