@@ -1,0 +1,68 @@
+name: Receiver checks
+on: push
+permissions: {}
+jobs:
+  rs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "d503a045f101472811fecf88d5239da3cd6d3904"
+          fetch source.rs cb5dc010b487d5419f13e7a7abf555e76d0ca49d
+          cd source.rs
+          CARGO_PROFILE_DEV_DEBUG=0 cargo build --offline --locked --bin attoc
+          cd ../platform-conformance
+          rustc --edition 2021 tools/implicit-receiver-v1.rs -o receiver
+          ./receiver wasm ../source.rs/target/debug/attoc wasm-results
+          node tools/mutable-receiver-v1.mjs wasm ../source.rs/target/debug/attoc
+  js:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "d503a045f101472811fecf88d5239da3cd6d3904"
+          fetch source.js 29712050edec35059c1d75f0c87f634c1c7c8337
+          node platform-conformance/tools/mutable-receiver-v1.mjs js
+          cd source.js
+          node --input-type=module < ../platform-conformance/adapters/js/implicit-receiver-v1.mjs
+          node --test tests/literal-receiver.test.mjs tests/class-receiver-calls.test.mjs tests/program-*v2.test.mjs tests/class-methods-compat-v1.test.mjs tests/final-receiver.test.mjs tests/scalar-receiver.test.mjs
+
+  layers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch common-source 62e56dff9f4d93e5fc30b145763f19939f8624b7
+          (cd common-source && node --test tests/library-layers.test.mjs && node src/library-layers.mjs .)
+          git -C common-source fetch --depth=1 https://github.com/atto-lang/atto-common-source.git f3a44e2ab4daa7e8f6672fc6da6d069c56bbf5cb
+          git -C common-source worktree add --detach ../pinned-common FETCH_HEAD
+          test "$(git -C pinned-common rev-parse HEAD^{tree})" = 3cbd6c08cbda5941b99cfe6c63fec9f775b68378
+          fetch source.js 29712050edec35059c1d75f0c87f634c1c7c8337
+          fetch source.rs cb5dc010b487d5419f13e7a7abf555e76d0ca49d
+          for compiler in source.js source.rs; do
+            cargo run --locked --manifest-path common-source/tools/atto-stdlib/Cargo.toml -- --compiler "$compiler" check --upstream pinned-common
+          done
