@@ -1,0 +1,35 @@
+name: Receiver Wasm
+on: push
+permissions: {}
+jobs:
+  wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth 1 https://github.com/atto-lang/atto-source."$1".git "$2"
+            git -C "$1" checkout -q --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            test "$(git -C "$1" rev-parse HEAD^{tree})" = "$3"
+          }
+          fetch rs d5913f470f59b0b05daeeb850615f0368979043a 533dcbdf396a8ede1bcfaca1afa0923d304c5deb
+          fetch llvm 87dee77095c314e830de5da1552402821c9552a4 115804569625528d0b7e574a99cfa8b4b39df9b1
+          cd rs
+          export CARGO_PROFILE_DEV_DEBUG=0
+          cargo build --locked --offline --bin attoc
+          for name in private-helper family-over-free arity scoped-shadow-does-not-leak sibling-branch-shadow index-binder-does-not-leak; do
+            rm -f guest.wasm
+            target/debug/attoc "../llvm/tests/fixtures/implicit-self/$name.atto" -o guest.wasm
+            node -e 'const w=new WebAssembly.Module(require("fs").readFileSync("guest.wasm"));require("assert").strictEqual(new WebAssembly.Instance(w,{}).exports.main(),42n)'
+            echo "PASS $name = 42"
+          done
+          for name in wrong-arity-no-free-fallback shadowed-parameter scoped-shadow-in-branch nested-branch-shadow index-binder-shadows-in-loop; do
+            rm -f guest.wasm
+            if target/debug/attoc "../llvm/tests/fixtures/implicit-self/$name.atto" -o guest.wasm 2>err; then exit 1; fi
+            test ! -e guest.wasm
+            if [[ $name = wrong* ]]; then grep 'E_ARITY:.*ValueCell.read' err; else grep "E_UNSUPPORTED: 'read' is a local value" err; fi
+          done
+          cargo test --locked --offline --test implicit_receiver --test class_field_default_let --test class_field_visibility --test class_mtd_execution --test class_mtd_receivers --test executable_class_mtd --test preview_nominal_composition --test trait_required_methods --test inline_method_body_matrix
