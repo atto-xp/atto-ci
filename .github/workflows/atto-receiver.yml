@@ -1,0 +1,41 @@
+name: Receiver checks
+on: push
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            git -C "$1" rev-parse HEAD^{tree}
+          }
+          fetch source.js 3b01ec4be453e3e75937bb5b9ee23c5d51b8b34a
+          fetch platform-conformance 4756ce0dfafa0e4912201a7870c2483802daec81
+          cd source.js
+          node --input-type=module <<'EOF'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          import {compileProgramV2,compileProgramIRV2,compileToProgramIRV2} from './src/program-v2.mjs';
+          const dir='../platform-conformance/fixtures/implicit-receiver-v1/';
+          const cases=['arity','family-over-free','private-helper','index-binder-does-not-leak',
+            'scoped-shadow-does-not-leak','sibling-branch-shadow','wrong-arity-no-free-fallback',
+            'index-binder-shadows-in-loop','nested-branch-shadow','scoped-shadow-in-branch','shadowed-parameter'];
+          for(const [index,name] of cases.entries()){
+            const text=fs.readFileSync(dir+name+'.atto','utf8');
+            if(index<6){
+              const code=compileProgramV2(text);
+              assert.equal(compileProgramIRV2(JSON.parse(JSON.stringify(compileToProgramIRV2(text)))),code);
+              assert.equal((await import('data:text/javascript,'+encodeURIComponent(code))).main(),42n);
+            }else{
+              assert.throws(()=>compileProgramV2(text),index===6?/method arity mismatch for ValueCell.read/:/shadowed method target: read/);
+            }
+            console.log('PASS '+name);
+          }
+          EOF
+          node --test tests/literal-receiver.test.mjs tests/class-receiver-calls.test.mjs tests/program-*v2.test.mjs tests/class-methods-compat-v1.test.mjs tests/final-receiver.test.mjs tests/scalar-receiver.test.mjs
