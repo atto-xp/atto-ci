@@ -1,0 +1,65 @@
+name: Receiver profile audit
+on: push
+permissions: {}
+jobs:
+  forge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth 1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout -q --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            git -C "$1" rev-parse HEAD^{tree}
+          }
+          fetch platform-conformance 0d4255958f376fb8ae7812217afdc3c8e6f81773
+          fetch source.forge 91f92bf71688d655bc4ff601b4fb744d9556d323
+          cd source.forge
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --target oresforge_static_dispatch_aot_verifier --parallel 2
+          probe() { build/oresforge_static_dispatch_aot_verifier "$1" --asm > guest.s; }
+          probe tests/fixtures/static-dispatch/direct-42.atto
+          grep -q 'call .Lores_fn_0' guest.s
+          echo CONTROL_OK
+          for f in "$GITHUB_WORKSPACE"/platform-conformance/fixtures/implicit-receiver-v1/*.atto; do
+            rm -f guest.s guest.dll
+            if probe "$f" 2>err; then echo "ADMITTED $(basename "$f")"; else
+              rc=$?
+              test "$rc" -lt 126
+              echo "REJECT $(basename "$f") $rc $(head -c 160 err)"
+            fi
+          done
+  net:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth 1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout -q --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            git -C "$1" rev-parse HEAD^{tree}
+          }
+          fetch platform-conformance 0d4255958f376fb8ae7812217afdc3c8e6f81773
+          fetch source.net d15b5c6a8d0639fe7823dadc7373b240663b8e7d
+          cd source.net
+          cd compiler/Atto.Cil.Compiler
+          dotnet build -c Release
+          probe() { dotnet bin/Release/net8.0/Atto.Cil.Compiler.dll "$1" "$PWD/guest.dll"; }
+          echo 'pub fnc main(): int { return 42; }' > control.atto
+          probe control.atto
+          test -s guest.dll
+          echo CONTROL_OK
+          for f in "$GITHUB_WORKSPACE"/platform-conformance/fixtures/implicit-receiver-v1/*.atto; do
+            rm -f guest.s guest.dll
+            if probe "$f" 2>err; then echo "ADMITTED $(basename "$f")"; else
+              rc=$?
+              test "$rc" -lt 126
+              echo "REJECT $(basename "$f") $rc $(head -c 160 err)"
+            fi
+          done
