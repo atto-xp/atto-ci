@@ -1,0 +1,71 @@
+name: Receiver Wasm
+on: push
+permissions: {}
+jobs:
+  wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth 1 https://github.com/atto-lang/atto-source."$1".git "$2"
+            git -C "$1" checkout -q --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            test "$(git -C "$1" rev-parse HEAD^{tree})" = "$3"
+          }
+          fetch rs 2c3b55e6a3ee25863ce5b5002297cf788bec4805 d16c439354ec5a0fbfe0268e850ebc564cc4e8b2
+          fetch llvm 87dee77095c314e830de5da1552402821c9552a4 115804569625528d0b7e574a99cfa8b4b39df9b1
+          cd rs
+          git apply - <<'EOF'
+          diff --git a/src/check.rs b/src/check.rs
+          index 0c41967..cbcbb72 100644
+          --- a/src/check.rs
+          +++ b/src/check.rs
+          @@ -7798,6 +7798,35 @@ impl<'a> FnCx<'a> {
+                   if matches!(self.owner, Owner::FieldInit { .. }) {
+                       return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "calls in a field initializer"));
+                   }
+          +        // Resolve a direct lexical instance call before considering *any*
+          +        // file callable, including a same-name suspending function. Select
+          +        // the family first so a bad argument list cannot escape to a global.
+          +        if let Owner::Class { c, ctor: false, is_static: false } = self.owner {
+          +            let class = &self.g.classes[c as usize];
+          +            if !class.state_container
+          +                && !matches!(name, "init" | "receive" | "And" | "Or" | "Xor" | "print"
+          +                    | "task_context" | "task_cancel_requested" | "sleeper")
+          +                && class.methods.iter().any(|m| !m.is_static && m.name == name)
+          +            {
+          +                if self.lookup(name).is_some()
+          +                    || self.catch_views.iter().any(|(binder, _)| binder == name)
+          +                    || self.recover_cursor.as_deref() == Some(name)
+          +                    || self.recover_error.as_deref() == Some(name)
+          +                {
+          +                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+          +                        format!("'{name}' is a local value, not a function")));
+          +                }
+          +                if self.cleanup_depth != 0 {
+          +                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+          +                        "implicit receiver capture in cleanup is not supported"));
+          +                }
+          +                if let Some(tr) = self.trace.as_mut() {
+          +                    tr.unavailable("method call (receiver effect summary not exported)");
+          +                }
+          +                let receiver = Expr { kind: ExprKind::SelfRef, pos };
+          +                return self.method_call(&receiver, name, args, pos);
+          +            }
+          +        }
+                   if self.g.suspending.contains(&(name.to_string(), args.len())) {
+                       return Err(Diagnostic::new(pos, "E_SUSPEND", format!(
+                           "'{name}' is a susp callable: call it with await inside a susp callable")));
+          EOF
+          export CARGO_PROFILE_DEV_DEBUG=0
+          cargo build --locked --offline --bin attoc
+          for file in ../llvm/tests/fixtures/implicit-self/*.atto; do
+            echo "PROBE $file"
+            rm -f guest.wasm
+            if target/debug/attoc "$file" -o guest.wasm; then
+              node -e 'WebAssembly.instantiate(require("fs").readFileSync("guest.wasm"),{}).then(x=>console.log("RESULT",x.instance.exports.main()))'
+            fi
+          done
