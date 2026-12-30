@@ -1,0 +1,337 @@
+name: Receiver checks
+on: push
+permissions: {}
+jobs:
+  java:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          java-version: '25'
+          distribution: graalvm
+      - run: |
+          set -eu
+          cat > $GITHUB_WORKSPACE/updates.atto <<'ATTO'
+          define class Counter as
+            let int value = 35;
+            pub bump(mut self)(int extra): void {
+              self.value = self.value + extra;
+              return;
+            }
+            pub read(): int { return self.value; }
+          end
+          pub fnc main(): int {
+            let mut Counter c = new Counter();
+            c.bump(3);
+            c.bump(4);
+            return c.read();
+          }
+          ATTO
+          cat > $GITHUB_WORKSPACE/immutable.atto <<'ATTO'
+          define class Counter as
+            let int value = 35;
+            pub bump(mut self)(int extra): void {
+              self.value = self.value + extra;
+              return;
+            }
+            pub read(): int { return self.value; }
+          end
+          pub fnc main(): int {
+            let Counter c = new Counter();
+            c.bump(3);
+            c.bump(4);
+            return c.read();
+          }
+          ATTO
+          cat > $GITHUB_WORKSPACE/hidden.atto <<'ATTO'
+          define class Counter as
+            let int value = 35;
+            bump(mut self)(int extra): void {
+              self.value = self.value + extra;
+              return;
+            }
+            pub read(): int { return self.value; }
+          end
+          pub fnc main(): int {
+            let mut Counter c = new Counter();
+            c.bump(3);
+            c.bump(4);
+            return c.read();
+          }
+          ATTO
+          cat > $GITHUB_WORKSPACE/arity.atto <<'ATTO'
+          define class Counter as
+            let int value = 35;
+            pub bump(mut self)(int extra): void {
+              self.value = self.value + extra;
+              return;
+            }
+            pub read(): int { return self.value; }
+          end
+          pub fnc main(): int {
+            let mut Counter c = new Counter();
+            c.bump();
+            c.bump(4);
+            return c.read();
+          }
+          ATTO
+          cat > $GITHUB_WORKSPACE/shared.atto <<'ATTO'
+          define class Counter as
+            let int value = 35;
+            pub bump(int extra): void {
+              self.value = self.value + extra;
+              return;
+            }
+            pub read(): int { return self.value; }
+          end
+          pub fnc main(): int {
+            let mut Counter c = new Counter();
+            c.bump(3);
+            c.bump(4);
+            return c.read();
+          }
+          ATTO
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "d55bc2754d3a255ba2b3eaafaf38a9623aa369ea"
+          fetch source.java a8013e407b55f9ab56dc30ffa07c5ac4f11ec31a
+          cp platform-conformance/adapters/java/ImplicitSelfDifferentialTest.java source.java/src/test/java/dev/oreslang/
+          cd source.java
+          cat >src/test/java/dev/oreslang/MutableProbe.java <<'JAVA'
+          package dev.oreslang;
+          import java.nio.file.*;
+          import dev.oreslang.parser.Parser;
+          import dev.oreslang.types.TypeChecker;
+          import org.graalvm.polyglot.*;
+          class MutableProbe {
+           @org.junit.jupiter.api.Test void probe() throws Exception {
+            for (var name : new String[]{"updates","immutable","hidden","arity","shared"}) {
+             var text=Files.readString(Path.of("../"+name+".atto"));
+             try {TypeChecker.check(Parser.parse(text));
+              try(var c=Context.newBuilder(OresLanguage.ID).allowAllAccess(false).build()){
+                System.out.println("PROBE "+name+" "+c.eval(Source.newBuilder(OresLanguage.ID,text,name+".atto").mimeType(OresLanguage.MIME_TYPE).build()).asInt());
+              }
+             }catch(Exception e){System.out.println("PROBE "+name+" "+e.getMessage());}
+            }
+           }
+          }
+          JAVA
+          mvn -B -ntp -Dores.runtime.carriers=native -Ddispatch.corpus="$PWD/../platform-conformance/fixtures/implicit-receiver-v1" -Dtest=ImplicitSelfDifferentialTest,MutableProbe -DfailIfNoTests=true test
+          grep 'tests="11"' target/surefire-reports/TEST-dev.oreslang.ImplicitSelfDifferentialTest.xml | grep 'skipped="0"'
+  forge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          cat > $GITHUB_WORKSPACE/updates.atto <<'ATTO'
+          define class Counter as
+            let int value = 35;
+            pub bump(mut self)(int extra): void {
+              self.value = self.value + extra;
+              return;
+            }
+            pub read(): int { return self.value; }
+          end
+          pub fnc main(): int {
+            let mut Counter c = new Counter();
+            c.bump(3);
+            c.bump(4);
+            return c.read();
+          }
+          ATTO
+          cat > $GITHUB_WORKSPACE/immutable.atto <<'ATTO'
+          define class Counter as
+            let int value = 35;
+            pub bump(mut self)(int extra): void {
+              self.value = self.value + extra;
+              return;
+            }
+            pub read(): int { return self.value; }
+          end
+          pub fnc main(): int {
+            let Counter c = new Counter();
+            c.bump(3);
+            c.bump(4);
+            return c.read();
+          }
+          ATTO
+          cat > $GITHUB_WORKSPACE/hidden.atto <<'ATTO'
+          define class Counter as
+            let int value = 35;
+            bump(mut self)(int extra): void {
+              self.value = self.value + extra;
+              return;
+            }
+            pub read(): int { return self.value; }
+          end
+          pub fnc main(): int {
+            let mut Counter c = new Counter();
+            c.bump(3);
+            c.bump(4);
+            return c.read();
+          }
+          ATTO
+          cat > $GITHUB_WORKSPACE/arity.atto <<'ATTO'
+          define class Counter as
+            let int value = 35;
+            pub bump(mut self)(int extra): void {
+              self.value = self.value + extra;
+              return;
+            }
+            pub read(): int { return self.value; }
+          end
+          pub fnc main(): int {
+            let mut Counter c = new Counter();
+            c.bump();
+            c.bump(4);
+            return c.read();
+          }
+          ATTO
+          cat > $GITHUB_WORKSPACE/shared.atto <<'ATTO'
+          define class Counter as
+            let int value = 35;
+            pub bump(int extra): void {
+              self.value = self.value + extra;
+              return;
+            }
+            pub read(): int { return self.value; }
+          end
+          pub fnc main(): int {
+            let mut Counter c = new Counter();
+            c.bump(3);
+            c.bump(4);
+            return c.read();
+          }
+          ATTO
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "d55bc2754d3a255ba2b3eaafaf38a9623aa369ea"
+          fetch source.forge c7e6cd191c31a0ccc9ac9333fa1f5a3cd8a4645a
+          cd source.forge
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --target oresforge_static_dispatch_aot_verifier --parallel 2
+          c++ -std=c++20 -Wall -Wextra -Werror -I. verification/implicit_receiver.cpp build/liboresforge_core.a -o build/probe
+          for f in ../*.atto; do
+            echo "PROBE $f"
+            build/probe "$f" >testout && echo ADMITTED || true
+          done
+          bash verification/implicit_receiver.sh build/probe ../platform-conformance/fixtures/implicit-receiver-v1
+          ctest --test-dir build -R '^oresforge_static_dispatch_aot_' --output-on-failure --no-tests=error
+  llvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          cat > $GITHUB_WORKSPACE/updates.atto <<'ATTO'
+          define class Counter as
+            let int value = 35;
+            pub bump(mut self)(int extra): void {
+              self.value = self.value + extra;
+              return;
+            }
+            pub read(): int { return self.value; }
+          end
+          pub fnc main(): int {
+            let mut Counter c = new Counter();
+            c.bump(3);
+            c.bump(4);
+            return c.read();
+          }
+          ATTO
+          cat > $GITHUB_WORKSPACE/immutable.atto <<'ATTO'
+          define class Counter as
+            let int value = 35;
+            pub bump(mut self)(int extra): void {
+              self.value = self.value + extra;
+              return;
+            }
+            pub read(): int { return self.value; }
+          end
+          pub fnc main(): int {
+            let Counter c = new Counter();
+            c.bump(3);
+            c.bump(4);
+            return c.read();
+          }
+          ATTO
+          cat > $GITHUB_WORKSPACE/hidden.atto <<'ATTO'
+          define class Counter as
+            let int value = 35;
+            bump(mut self)(int extra): void {
+              self.value = self.value + extra;
+              return;
+            }
+            pub read(): int { return self.value; }
+          end
+          pub fnc main(): int {
+            let mut Counter c = new Counter();
+            c.bump(3);
+            c.bump(4);
+            return c.read();
+          }
+          ATTO
+          cat > $GITHUB_WORKSPACE/arity.atto <<'ATTO'
+          define class Counter as
+            let int value = 35;
+            pub bump(mut self)(int extra): void {
+              self.value = self.value + extra;
+              return;
+            }
+            pub read(): int { return self.value; }
+          end
+          pub fnc main(): int {
+            let mut Counter c = new Counter();
+            c.bump();
+            c.bump(4);
+            return c.read();
+          }
+          ATTO
+          cat > $GITHUB_WORKSPACE/shared.atto <<'ATTO'
+          define class Counter as
+            let int value = 35;
+            pub bump(int extra): void {
+              self.value = self.value + extra;
+              return;
+            }
+            pub read(): int { return self.value; }
+          end
+          pub fnc main(): int {
+            let mut Counter c = new Counter();
+            c.bump(3);
+            c.bump(4);
+            return c.read();
+          }
+          ATTO
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "d55bc2754d3a255ba2b3eaafaf38a9623aa369ea"
+          fetch source.llvm 76d283515f31ce22137ecb58738cb27435640f4c
+          sudo apt-get update -qq
+          sudo apt-get install -y llvm-dev clang
+          cmake -S source.llvm -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --target oreslang-llvmc --parallel 2
+          cd platform-conformance
+          rustc --edition 2021 tools/implicit-receiver-v1.rs -o receiver
+          for f in ../*.atto; do
+            echo "PROBE $f"
+            ../build/oreslang-llvmc "$f" >testout && echo ADMITTED || true
+          done
+          ./receiver llvm ../build/oreslang-llvmc llvm-results
