@@ -1,0 +1,69 @@
+name: Receiver conformance
+on: push
+permissions: {}
+jobs:
+  llvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth 1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout -q --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            test "$(git -C "$1" rev-parse HEAD^{tree})" = "$3"
+          }
+          fetch platform-conformance 0d4255958f376fb8ae7812217afdc3c8e6f81773 354e69a5af8122b42d683edc7888716268a323ab
+          fetch source.llvm 87dee77095c314e830de5da1552402821c9552a4 115804569625528d0b7e574a99cfa8b4b39df9b1
+          sudo apt-get update -qq
+          sudo apt-get install -y llvm-dev clang
+          cmake -S source.llvm -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --target oreslang-llvmc --parallel 2
+          cd platform-conformance
+          rustc --edition 2021 tools/implicit-receiver-v1.rs -o receiver
+          ./receiver llvm ../build/oreslang-llvmc llvm-results
+  wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth 1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout -q --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            test "$(git -C "$1" rev-parse HEAD^{tree})" = "$3"
+          }
+          fetch platform-conformance 0d4255958f376fb8ae7812217afdc3c8e6f81773 354e69a5af8122b42d683edc7888716268a323ab
+          fetch source.rs d5913f470f59b0b05daeeb850615f0368979043a 533dcbdf396a8ede1bcfaca1afa0923d304c5deb
+          cd source.rs
+          CARGO_PROFILE_DEV_DEBUG=0 cargo build --offline --locked --bin attoc
+          cd ../platform-conformance
+          rustc --edition 2021 tools/implicit-receiver-v1.rs -o receiver
+          ./receiver wasm ../source.rs/target/debug/attoc wasm-results
+  java:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          java-version: '25'
+          distribution: graalvm
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth 1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout -q --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            test "$(git -C "$1" rev-parse HEAD^{tree})" = "$3"
+          }
+          fetch platform-conformance 0d4255958f376fb8ae7812217afdc3c8e6f81773 354e69a5af8122b42d683edc7888716268a323ab
+          fetch source.java 0af34e4b0220dbdcbf01f0898af8e641e311cffc 3481c84be7c5c3383e2c564e57d8984a81a02e86
+          cp platform-conformance/adapters/java/ImplicitSelfDifferentialTest.java source.java/src/test/java/dev/oreslang/
+          cd source.java
+          mvn -B -ntp -Dores.runtime.carriers=native -Ddispatch.corpus="$PWD/../platform-conformance/fixtures/implicit-receiver-v1" -Dtest=ImplicitSelfDifferentialTest,ImplicitSelfLookupHardeningTest,ImplicitSelfMethodLookupTest -DfailIfNoTests=true test
+          grep 'tests="9"' target/surefire-reports/TEST-dev.oreslang.ImplicitSelfDifferentialTest.xml | grep 'skipped="0"'
