@@ -1,0 +1,29 @@
+name: Receiver checks
+on: push
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            git -C "$1" rev-parse HEAD^{tree}
+          }
+          fetch source.js 1d9c335d2237766b0abf5b4b2d51cd537494475c
+          fetch platform-conformance 4756ce0dfafa0e4912201a7870c2483802daec81
+          cd source.js
+          node --input-type=module <<'EOF'
+          import {compileProgramV2} from './src/program-v2.mjs';
+          import fs from 'node:fs';
+          const dir='../platform-conformance/fixtures/implicit-receiver-v1/';
+          for(const file of fs.readdirSync(dir).filter(n=>n.endsWith('.atto'))){
+           try{const js=compileProgramV2(fs.readFileSync(dir+file,'utf8')); console.log(file,(await import('data:text/javascript,'+encodeURIComponent(js))).main())}catch(e){console.log(file,e.message.slice(0,140))}
+          }
+          EOF
+          node --test tests/class-receiver-calls.test.mjs tests/program-*v2.test.mjs tests/class-methods-compat-v1.test.mjs tests/final-receiver.test.mjs tests/scalar-receiver.test.mjs
