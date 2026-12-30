@@ -1,0 +1,24 @@
+name: Receiver parity
+on: push
+permissions: {}
+jobs:
+  java:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          java-version: '25'
+          distribution: graalvm
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth 1 https://github.com/atto-lang/atto-source."$1".git "$2"
+            git -C "$1" checkout -q --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            test "$(git -C "$1" rev-parse HEAD^{tree})" = "$3"
+          }
+          fetch java e4ad8e2f6bcfd665600f9f53e3c2713c4e351693 6a660f1f21bdd48ba59c945908ba23951716fd3d
+          cd java
+          EXPECTED_SOURCE_COMMIT=e4ad8e2f6bcfd665600f9f53e3c2713c4e351693 EXPECTED_SOURCE_TREE_SHA=6a660f1f21bdd48ba59c945908ba23951716fd3d bash ci/run_class_qualifier_proof.sh
