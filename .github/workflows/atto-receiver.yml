@@ -1,0 +1,128 @@
+name: Receiver checks
+on: push
+permissions: {}
+jobs:
+  java:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          java-version: '25'
+          distribution: graalvm
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "4f27963142085d5e3dd24ab36a2f9bd1910206b7"
+          fetch source.java 78de03e36c53a5702c4e912e1d441617bff1cdd7
+          cp platform-conformance/adapters/java/ImplicitSelfDifferentialTest.java source.java/src/test/java/dev/oreslang/
+          cd source.java
+          mvn -B -ntp -Dores.runtime.carriers=native -Ddispatch.corpus="$PWD/../platform-conformance/fixtures/implicit-receiver-v1" -Dtest=ImplicitSelfDifferentialTest -DfailIfNoTests=true test
+          grep 'tests="11"' target/surefire-reports/TEST-dev.oreslang.ImplicitSelfDifferentialTest.xml | grep 'skipped="0"'
+  net:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "4f27963142085d5e3dd24ab36a2f9bd1910206b7"
+          fetch source.net d723babc97f2bf426677f2383cb757939654325e
+          cd source.net
+          dotnet build compiler/Atto.Cil.Compiler -c Release -o ../build
+          cd ../platform-conformance
+          dotnet build adapters/cil/ReceiverProbe -c Release
+          bash adapters/cil/receiver.sh ../build/Atto.Cil.Compiler.dll fixtures/implicit-receiver-v1 adapters/cil/ReceiverProbe/bin/Release/net8.0/ReceiverProbe.dll
+  forge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "4f27963142085d5e3dd24ab36a2f9bd1910206b7"
+          fetch source.forge ddc0a8a81d006b7d7ab3c0bae9ee847341b7b78b
+          cd source.forge
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --target oresforge_static_dispatch_aot_verifier --parallel 2
+          c++ -std=c++20 -Wall -Wextra -Werror -I. verification/implicit_receiver.cpp build/liboresforge_core.a -o build/probe
+          bash verification/implicit_receiver.sh build/probe ../platform-conformance/fixtures/implicit-receiver-v1
+          ctest --test-dir build -R '^oresforge_static_dispatch_aot_' --output-on-failure --no-tests=error
+  llvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "4f27963142085d5e3dd24ab36a2f9bd1910206b7"
+          fetch source.llvm 5a2064d6bac8ebdf1d1a97371eb9c7014066c0a8
+          sudo apt-get update -qq
+          sudo apt-get install -y llvm-dev clang
+          cmake -S source.llvm -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --target oreslang-llvmc --parallel 2
+          cd platform-conformance
+          rustc --edition 2021 tools/implicit-receiver-v1.rs -o receiver
+          ./receiver llvm ../build/oreslang-llvmc llvm-results
+  rs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "4f27963142085d5e3dd24ab36a2f9bd1910206b7"
+          fetch source.rs 4dcac04c89e65ba5267c34684f3daf96f3d80089
+          cd source.rs
+          CARGO_PROFILE_DEV_DEBUG=0 cargo build --offline --locked --bin attoc
+          cd ../platform-conformance
+          rustc --edition 2021 tools/implicit-receiver-v1.rs -o receiver
+          ./receiver wasm ../source.rs/target/debug/attoc wasm-results
+  js:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "4f27963142085d5e3dd24ab36a2f9bd1910206b7"
+          fetch source.js a0a26271f5946b597e23aba4d94e7789dd6fe50f
+          cd source.js
+          node --input-type=module < ../platform-conformance/adapters/js/implicit-receiver-v1.mjs
+          node --test tests/literal-receiver.test.mjs tests/class-receiver-calls.test.mjs tests/program-*v2.test.mjs tests/class-methods-compat-v1.test.mjs tests/final-receiver.test.mjs tests/scalar-receiver.test.mjs
