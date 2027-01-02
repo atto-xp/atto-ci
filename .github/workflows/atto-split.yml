@@ -1,0 +1,77 @@
+name: Receiver checks
+on: push
+permissions: {}
+jobs:
+  rs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "d948b24ff0f8f5aed4def336b829eb370975dda4"
+          fetch source.rs 55abd0e452c0f673945743d5f33b62d6120aea6a
+          cd source.rs
+          CARGO_PROFILE_DEV_DEBUG=0 cargo build --offline --locked --features local-owner-permissions --bin attoc
+          cd ..
+          cd platform-conformance
+          cp fixtures/mutable-receiver-v1/updates.atto limit.atto
+          sed -i '/c.bump(4);/a\  c.bump(4);' limit.atto
+          sed -i 's/value = 35/value = 9223372036854775806/' limit.atto
+          cat > independent.atto <<'EOF'
+          define class Counter as
+            let int value = 35;
+            pub bump(mut self)(int extra): void {
+              self.value = self.value + extra;
+              return;
+            }
+            pub read(): int { return self.value; }
+          end
+          pub fnc main(): int {
+            let mut Counter c = new Counter();
+            let mut Counter d = new Counter();
+            c.bump(3);
+            d.bump(8);
+            c.bump(4);
+            return c.read() - d.read();
+          }
+          EOF
+          cat > two.atto <<'EOF'
+          define class Counter as
+            let int value = 35;
+            let int reserve = 11;
+            pub bump(mut self)(int extra): void {
+              self.value = self.value + extra;
+              return;
+            }
+            pub debit(mut self)(int fee): void {
+              self.reserve = self.reserve - fee;
+              return;
+            }
+            pub left(): int { return self.reserve; }
+            pub read(): int { return self.value; }
+          end
+          pub fnc main(): int {
+            let mut Counter c = new Counter();
+            c.bump(3);
+            c.debit(2);
+            c.bump(4);
+            return c.read() + c.left();
+          }
+          EOF
+          sed 's/return self.value/return self.missing/' fixtures/mutable-receiver-v1/updates.atto > wrong-field.atto
+          sed 's/new Counter/new Other/' fixtures/mutable-receiver-v1/updates.atto > wrong-type.atto
+          sed 's/bump(3)/bump(3,2)/' fixtures/mutable-receiver-v1/updates.atto > extra.atto
+          for path in fixtures/{implicit,mutable}-receiver-v1/*.atto *.atto; do
+            echo CASE "$path"
+            if ../source.rs/target/debug/attoc "$path" -o guest.wasm; then
+              node -e 'const mod=new WebAssembly.Module(require("fs").readFileSync("guest.wasm"));const g=new WebAssembly.Instance(mod,{}).exports;try {console.log(g.main())}catch(e){console.log("trap",g.panic_code.value)}'
+              rm guest.wasm
+            fi
+          done
