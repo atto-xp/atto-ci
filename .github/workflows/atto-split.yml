@@ -1,0 +1,329 @@
+name: Receiver checks
+on: push
+permissions: {}
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: implicit-receiver-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  java-direct:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      evidence: ${{ steps.check.outputs.evidence }}
+      mode: ${{ steps.check.outputs.mode }}
+    steps:
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          java-version: '25'
+          distribution: graalvm
+      - id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "19b3e7c4cd64c7123261339777c810d8281fe4b8"
+          fetch source.java 54f53026e59ac8d9379e25b0c0dba9f00a3cec65
+          cd source.java
+          mvn -B -ntp -DskipTests compile dependency:build-classpath -Dmdep.outputFile=target/classpath.txt
+          export COMPILER_CP="$PWD/target/classes:$(cat target/classpath.txt)"
+          cd ../platform-conformance
+          rustc --edition 2021 -Dwarnings adapters/java/direct-receivers.rs -o direct-receivers
+          ./direct-receivers
+          echo "mode=direct-jvm-jar,direct-native-image" >> "$GITHUB_OUTPUT"
+          echo "evidence=$(git -C "$root/source.java" rev-parse HEAD):$(git -C "$root/source.java" rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
+  graal-hosted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      evidence: ${{ steps.check.outputs.evidence }}
+      mode: ${{ steps.check.outputs.mode }}
+    steps:
+      - id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "19b3e7c4cd64c7123261339777c810d8281fe4b8"
+          fetch source.graal 0845e48756e4b9112dba3930007a7aab6dd3f44d
+          adapter="$root/platform-conformance/adapters/graal"
+          # The stock JDK 25 runner lacks the JVMCI interface required by Graal 25.3.4.1.
+          curl --fail --silent --show-error --location --retry 2 \
+            'https://github.com/graalvm/labs-openjdk/releases/download/jvmci-25.3-b22/labsjdk-ce-25.0.4.1%2B1-jvmci-25.3-b22-linux-amd64.tar.gz' -o jdk.tgz
+          echo '5485083cd33256b867b085090cf2abf5426472a69145d8c848e4cf13ab6803a1  jdk.tgz' | sha256sum --check -
+          export JAVA_HOME="$root/labs"
+          mkdir "$JAVA_HOME"
+          tar -xf jdk.tgz --strip-components=1 -C "$JAVA_HOME"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          mvn -B -ntp -f "$adapter/jvmci-pom.xml" org.apache.maven.plugins:maven-dependency-plugin:3.11.0:copy-dependencies -DoutputDirectory="$root/jvmci"
+          flags=(-XX:+UnlockExperimentalVMOptions -XX:+EnableJVMCI --upgrade-module-path="$root/jvmci" --add-modules=jdk.graal.compiler)
+          cp "$adapter/ImplicitSelfDifferentialTest.java" source.graal/src/test/java/dev/oreslang/
+          cd source.graal
+          mvn -B -ntp compile dependency:build-classpath -Dmdep.outputFile=target/classpath.txt
+          java "${flags[@]}" --enable-native-access=ALL-UNNAMED -Dores.runtime.carriers=native \
+            -Dores.compiledFunctions=off -Dores.scalarLoops=on -cp "target/classes:$(cat target/classpath.txt)" \
+            "$adapter/OptimizationProbe.java" "$adapter/scalar-loop.atto" 2>&1 | tee target/optimizer.trace
+          # A compiled host root alone is insufficient. Require both guest targets at tier 2.
+          for target in for step; do
+            grep -E "^\[engine\] opt done .*id=[0-9]+ +$target +[|]Tier 2[|]" target/optimizer.trace
+          done
+          check_suite() {
+            grep "tests=\"$2\"" "target/surefire-reports/TEST-dev.oreslang.$1.xml" | grep 'skipped="0"' | grep 'errors="0"' | grep 'failures="0"'
+          }
+          run_receivers() {
+            local mode=$1 vm=$2 tests=$3
+            rm -rf target/surefire-reports
+            mvn -B -ntp "-DargLine=$vm" -Dores.runtime.carriers=native \
+              -Ddispatch.corpus="$root/platform-conformance/fixtures/implicit-receiver-v1" \
+              -Ddispatch.mode.report="$PWD/target/$mode" "-Dtest=$tests" -DfailIfNoTests=true test
+            check_suite ImplicitSelfDifferentialTest 22
+            test "$(cat "target/$mode")" = "$mode"
+          }
+          run_receivers jvm-truffle-interpreter-only '-Dtruffle.UseFallbackRuntime=true' ImplicitSelfDifferentialTest
+          run_receivers jvm-truffle-optimizing-runtime "${flags[*]}" \
+            'ImplicitSelfDifferentialTest,ScalarLoopNodesTest#compiledLoopsMatchTheEvaluator,SourceCodeTest#compiledFunctionsMatchTheEvaluator'
+          check_suite ScalarLoopNodesTest 1
+          check_suite SourceCodeTest 1
+          echo "mode=$(cat target/jvm-truffle-interpreter-only),$(cat target/jvm-truffle-optimizing-runtime)" >> "$GITHUB_OUTPUT"
+          echo "evidence=$(git -C "$root/source.graal" rev-parse HEAD):$(git -C "$root/source.graal" rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
+  net:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      evidence: ${{ steps.check.outputs.evidence }}
+      mode: ${{ steps.check.outputs.mode }}
+    steps:
+      - id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "19b3e7c4cd64c7123261339777c810d8281fe4b8"
+          fetch source.net aa23faf1631b14d4f6cf83a327ef27f86dd881c9
+          cd source.net
+          dotnet build compiler/Atto.Cil.Compiler -c Release -o ../build
+          cd ../platform-conformance
+          dotnet build adapters/cil/ReceiverProbe -c Release
+          bash adapters/cil/receiver.sh ../build/Atto.Cil.Compiler.dll fixtures/implicit-receiver-v1 adapters/cil/ReceiverProbe/bin/Release/net8.0/ReceiverProbe.dll
+          bash tools/mutable-receiver-v1.sh net ../build/Atto.Cil.Compiler.dll adapters/cil/ReceiverProbe/bin/Release/net8.0/ReceiverProbe.dll
+          echo "mode=cil-clr" >> "$GITHUB_OUTPUT"
+          echo "evidence=$(git -C "$root/source.net" rev-parse HEAD):$(git -C "$root/source.net" rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
+  forge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      mode: ${{ steps.check.outputs.mode }}
+      evidence: ${{ steps.check.outputs.evidence }}
+    steps:
+      - id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "19b3e7c4cd64c7123261339777c810d8281fe4b8"
+          fetch source.forge 5d33f2d63c9a9350a03638c944128a437aa7f487
+          cd source.forge
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --target oresforge_static_dispatch_aot_verifier --parallel 2
+          c++ -std=c++20 -Wall -Wextra -Werror -I. verification/implicit_receiver.cpp build/liboresforge_core.a -o build/probe
+          bash verification/implicit_receiver.sh build/probe ../platform-conformance/fixtures/implicit-receiver-v1
+          ctest --test-dir build -R '^oresforge_static_dispatch_aot_' --output-on-failure --no-tests=error
+          cd ../platform-conformance
+          bash tools/mutable-receiver-v1.sh forge ../source.forge/build/probe
+          echo "mode=x86-64-native" >> "$GITHUB_OUTPUT"
+          echo "evidence=$(git -C "$root/source.forge" rev-parse HEAD):$(git -C "$root/source.forge" rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
+  llvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      mode: ${{ steps.check.outputs.mode }}
+      evidence: ${{ steps.check.outputs.evidence }}
+    steps:
+      - id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "19b3e7c4cd64c7123261339777c810d8281fe4b8"
+          fetch source.llvm abf867ff02c3edd4670686e03e9d13b7d26f7b18
+          sudo apt-get update -qq
+          sudo apt-get install -y llvm-dev clang
+          cmake -S source.llvm -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --target oreslang-llvmc --parallel 2
+          cd platform-conformance
+          rustc --edition 2021 tools/implicit-receiver-v1.rs -o receiver
+          ./receiver llvm ../build/oreslang-llvmc llvm-results
+          bash tools/mutable-receiver-v1.sh llvm ../build/oreslang-llvmc
+          echo "mode=llvm-native-O0,llvm-native-O2" >> "$GITHUB_OUTPUT"
+          echo "evidence=$(git -C "$root/source.llvm" rev-parse HEAD):$(git -C "$root/source.llvm" rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
+  rust-wasm-local-owner-permissions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      mode: ${{ steps.check.outputs.mode }}
+      evidence: ${{ steps.check.outputs.evidence }}
+    steps:
+      - id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "19b3e7c4cd64c7123261339777c810d8281fe4b8"
+          fetch source.rs 753dc462cc11169f5de306fc67756ed473c9e667
+          cd source.rs
+          CARGO_PROFILE_DEV_DEBUG=0 cargo build --offline --locked --features local-owner-permissions --bin attoc
+          CARGO_PROFILE_DEV_DEBUG=0 cargo test --offline --locked --features local-owner-permissions --test implicit_mutable_receiver --test local_owner_permissions --test field_receivers --test constructor_binding_permissions --test borrow_pending_suspension --test field_mutable_place_loan_guest --test stdlib_native_guest
+          CARGO_PROFILE_DEV_DEBUG=0 cargo test --offline --locked --features local-owner-permissions --lib layout_array_lower::tests::private_initialization_does_not_authorize_writes_to_a_constant_array | tee layout-guard.log
+          grep -q '^test result: ok. 1 passed; 0 failed;' layout-guard.log
+          cd ../platform-conformance
+          rustc --edition 2021 tools/implicit-receiver-v1.rs -o receiver
+          ./receiver wasm ../source.rs/target/debug/attoc wasm-results
+          node tools/mutable-receiver-v1.mjs wasm ../source.rs/target/debug/attoc
+          echo "mode=wasm-aot-node" >> "$GITHUB_OUTPUT"
+          echo "evidence=$(git -C "$root/source.rs" rev-parse HEAD):$(git -C "$root/source.rs" rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
+  js:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      mode: ${{ steps.check.outputs.mode }}
+      evidence: ${{ steps.check.outputs.evidence }}
+    steps:
+      - id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "19b3e7c4cd64c7123261339777c810d8281fe4b8"
+          fetch source.js 7460ed6f003e7e2741f052304f22d2bd98fca399
+          (cd platform-conformance && node --test tests/core-alloc-std-v2.test.mjs)
+          node platform-conformance/tools/mutable-receiver-v1.mjs js
+          cd source.js
+          node --input-type=module < ../platform-conformance/adapters/js/implicit-receiver-v1.mjs
+          node --test tests/direct-field-receivers.test.mjs tests/core-callable-boundary.test.mjs tests/literal-receiver.test.mjs tests/class-receiver-calls.test.mjs tests/program-*v2.test.mjs tests/class-methods-compat-v1.test.mjs tests/final-receiver.test.mjs tests/scalar-receiver.test.mjs
+          echo "mode=javascript-node,program-ir-roundtrip" >> "$GITHUB_OUTPUT"
+          echo "evidence=$(git -C "$root/source.js" rev-parse HEAD):$(git -C "$root/source.js" rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
+  layers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      evidence: ${{ steps.check.outputs.evidence }}
+    steps:
+      - id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch common-source ef9d877070f07a97e2fd026394beebcd6a9a9432
+          (cd common-source && node --test tests/library-layers.test.mjs && node src/library-layers.mjs .)
+          fetch source.java 54f53026e59ac8d9379e25b0c0dba9f00a3cec65
+          fetch source.graal 0845e48756e4b9112dba3930007a7aab6dd3f44d
+          fetch source.rs 753dc462cc11169f5de306fc67756ed473c9e667
+          fetch source.js 7460ed6f003e7e2741f052304f22d2bd98fca399
+          fetch source.llvm abf867ff02c3edd4670686e03e9d13b7d26f7b18
+          fetch source.forge 5d33f2d63c9a9350a03638c944128a437aa7f487
+          fetch source.net aa23faf1631b14d4f6cf83a327ef27f86dd881c9
+          for compiler in source.java source.graal source.rs source.js source.llvm source.forge source.net; do
+            lock="$compiler/vendor/atto-stdlib/lock.json"
+            sha=$(jq -er .upstream.commit "$lock")
+            tree=$(jq -er .upstream.tree "$lock")
+            [[ "$sha" =~ ^[0-9a-f]{40}$ && "$tree" =~ ^[0-9a-f]{40}$ ]]
+            git -C common-source fetch --depth=1 https://github.com/atto-lang/atto-common-source.git "$sha"
+            git -C common-source worktree add --detach "../pinned-$compiler" "$sha"
+            test "$(git -C "pinned-$compiler" rev-parse HEAD^{tree})" = "$tree"
+            cargo run --quiet --locked --manifest-path common-source/tools/atto-stdlib/Cargo.toml -- --compiler "$compiler" check --upstream "pinned-$compiler"
+          done
+          echo "evidence=$(git -C "$root/common-source" rev-parse HEAD):$(git -C "$root/common-source" rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
+  receiver-report:
+    if: always()
+    needs: [java-direct, graal-hosted, net, forge, llvm, rust-wasm-local-owner-permissions, js, layers]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every profile and its executed revision
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          CONFORMANCE: 19b3e7c4cd64c7123261339777c810d8281fe4b8
+        shell: bash
+        run: |
+          set -euo pipefail
+          jq -c --arg rev "$CONFORMANCE" '
+            def mode_ok($name):
+              if $name == "java-direct" then .outputs.mode == "direct-jvm-jar,direct-native-image"
+              elif $name == "graal-hosted" then .outputs.mode == "jvm-truffle-interpreter-only,jvm-truffle-optimizing-runtime"
+              elif $name == "net" then .outputs.mode == "cil-clr"
+              elif $name == "forge" then .outputs.mode == "x86-64-native"
+              elif $name == "llvm" then .outputs.mode == "llvm-native-O0,llvm-native-O2"
+              elif $name == "rust-wasm-local-owner-permissions" then .outputs.mode == "wasm-aot-node"
+              elif $name == "js" then .outputs.mode == "javascript-node,program-ir-roundtrip"
+              else $name == "layers" and .outputs.mode == null end;
+            def status($name):
+              if .result == "success" and mode_ok($name) and ((.outputs.evidence // "") | test("^[0-9a-f]{40}:[0-9a-f]{40}$")) then "PASS"
+              elif .result == "success" then "INVALID_EVIDENCE"
+              elif .result == "failure" then "FAIL"
+              elif .result == "cancelled" then "BLOCKED"
+              else "NOT_EXECUTED" end;
+            {conformance: $rev, profiles: with_entries(
+              .key as $name | .value |= {status: status($name), revision: (.outputs.evidence // null),
+                modes: ((.outputs.mode // "") | split(","))})}
+          ' <<< "$RESULTS" | tee report.json
+          jq -r '.profiles | to_entries[] | "* " + .key + " — " + .value.status + " " + (.value.modes | join(", "))' report.json >> "$GITHUB_STEP_SUMMARY"
+          jq -e '(.profiles | keys) == (["java-direct","graal-hosted","net","forge","llvm","rust-wasm-local-owner-permissions","js","layers"] | sort) and
+                 all(.profiles[]; .status == "PASS")' report.json
