@@ -1,0 +1,86 @@
+name: Receiver checks
+on: push
+permissions: {}
+jobs:
+  net:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "a487fb5f1fc0fea395292b18ec5937a07cf240e1"
+          fetch source.net cecc77eea0cb2b12a8084b168b61e38a61658bf6
+          cd source.net
+          dotnet build compiler/Atto.Cil.Compiler -c Release -o ../build
+          cd ../platform-conformance
+          dotnet build adapters/cil/ReceiverProbe -c Release
+          bash adapters/cil/receiver.sh ../build/Atto.Cil.Compiler.dll fixtures/implicit-receiver-v1 adapters/cil/ReceiverProbe/bin/Release/net8.0/ReceiverProbe.dll
+          for name in two-instances two-fields inferred named inferred-immutable readonly-promise; do
+            src=fixtures/mutable-receiver-v1/"$name".atto
+            echo "CHECK $name"
+            if dotnet ../build/Atto.Cil.Compiler.dll "$src" "$name.dll" > "$name.out"; then echo "ACCEPT $name"; else echo "REJECT $name"; fi
+          done
+          bash tools/mutable-receiver-v1.sh net ../build/Atto.Cil.Compiler.dll adapters/cil/ReceiverProbe/bin/Release/net8.0/ReceiverProbe.dll
+  forge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "a487fb5f1fc0fea395292b18ec5937a07cf240e1"
+          fetch source.forge 6f3872f54954ce009d21397648453ee58153890c
+          cd source.forge
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --target oresforge_static_dispatch_aot_verifier --parallel 2
+          c++ -std=c++20 -Wall -Wextra -Werror -I. verification/implicit_receiver.cpp build/liboresforge_core.a -o build/probe
+          bash verification/implicit_receiver.sh build/probe ../platform-conformance/fixtures/implicit-receiver-v1
+          ctest --test-dir build -R '^oresforge_static_dispatch_aot_' --output-on-failure --no-tests=error
+          cd ../platform-conformance
+          for name in two-instances two-fields inferred named inferred-immutable readonly-promise; do
+            src=fixtures/mutable-receiver-v1/"$name".atto
+            echo "CHECK $name"
+            if ../source.forge/build/probe "$src" > "$name.out"; then echo "ACCEPT $name"; else echo "REJECT $name"; fi
+          done
+          bash tools/mutable-receiver-v1.sh forge ../source.forge/build/probe
+  llvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "a487fb5f1fc0fea395292b18ec5937a07cf240e1"
+          fetch source.llvm 973507b844d20f895ae8e56241ce9fe40a5da598
+          sudo apt-get update -qq
+          sudo apt-get install -y llvm-dev clang
+          cmake -S source.llvm -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --target oreslang-llvmc --parallel 2
+          cd platform-conformance
+          rustc --edition 2021 tools/implicit-receiver-v1.rs -o receiver
+          ./receiver llvm ../build/oreslang-llvmc llvm-results
+          for name in two-instances two-fields inferred named inferred-immutable readonly-promise; do
+            src=fixtures/mutable-receiver-v1/"$name".atto
+            echo "CHECK $name"
+            if ../build/oreslang-llvmc "$src" > "$name.out"; then echo "ACCEPT $name"; else echo "REJECT $name"; fi
+          done
+          bash tools/mutable-receiver-v1.sh llvm ../build/oreslang-llvmc
