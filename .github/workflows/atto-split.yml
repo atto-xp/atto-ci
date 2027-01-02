@@ -1,0 +1,50 @@
+name: Receiver checks
+on: push
+permissions: {}
+jobs:
+  llvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "a487fb5f1fc0fea395292b18ec5937a07cf240e1"
+          fetch source.llvm c79206cfbb1cab0eba06b95b65a64134484f412a
+          sudo apt-get update -qq
+          sudo apt-get install -y llvm-dev clang
+          cmake -S source.llvm -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --target oreslang-llvmc --parallel 2
+          git -C source.llvm ls-files --stage scripts/test-mtd-receiver-v1.sh
+          cd platform-conformance
+          rustc --edition 2021 tools/implicit-receiver-v1.rs -o receiver
+          ./receiver llvm ../build/oreslang-llvmc llvm-results
+          for name in two-instances two-fields inferred named inferred-immutable readonly-promise; do
+            src=fixtures/mutable-receiver-v1/"$name".atto
+            echo "CHECK $name"
+            if ../build/oreslang-llvmc "$src" > "$name.out"; then echo "ACCEPT $name"; else echo "REJECT $name"; fi
+          done
+          bash tools/mutable-receiver-v1.sh llvm ../build/oreslang-llvmc
+      - name: Compile and run out-of-line guest suites
+        if: ${{ !cancelled() }}
+        run: |
+          set -eu
+          compiler="$PWD/build/oreslang-llvmc"
+          cd source.llvm
+          bash scripts/test-mtd-receiver-v1.sh "$compiler" clang
+          bash scripts/test-mtd-receiver-v1.sh "$compiler" clang --sanitize
+      - name: Shared parameter order and field receivers
+        if: ${{ !cancelled() }}
+        run: |
+          set -eu
+          compiler="$PWD/build/oreslang-llvmc"
+          cd source.llvm
+          for suite in parameter-order-v1 field-receivers-v1; do
+            node ../platform-conformance/bin/std-async-composition-v1.mjs --backend llvm --suite "$suite" -- scripts/run-guest-main.sh "$compiler" clang
+          done
