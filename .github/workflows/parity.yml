@@ -1,0 +1,27 @@
+name: Atto parity
+on: push
+permissions: {}
+jobs:
+  syntax:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch spec 3c7e45b9dc5c4f90ef0e8f30c160d98b77e940f4
+          fetch platform-conformance c11f2365937f8d88cac9fc63b35a7c95ae85edfd
+          for r in spec platform-conformance; do
+            cd "$root/$r"
+            git ls-files | grep -Ei 'while|loop.*(syntax|control|statement)|\.ebnf$' | head -50 || true
+            git grep -inE 'while.{0,70}(done|wend)|((done|wend).{0,65}while)' -- '*.md' '*.ebnf' '*.json' | head -65 | cut -c1-280 || true
+            git grep -inE 'while.{0,60}do.{1,90}end([; ]|$)' -- '*.atto' '*.md' | head -18 | cut -c1-240 || true
+          done
