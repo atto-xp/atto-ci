@@ -1,0 +1,50 @@
+name: Atto parity
+on: push
+permissions: {}
+jobs:
+  broad:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.cranelift 08c65f9a98d881900f55c6493fccdd876ea2e5a4
+          cd source.cranelift
+          export CARGO_PROFILE_DEV_DEBUG=0
+          cargo test --locked --no-fail-fast --lib --bin orescranelift $(find tests -maxdepth 1 -name 'nominal*.rs' -printf '%f\n' | sed 's/\.rs$/ /; s/^/--test /') >/tmp/log 2>&1 || { grep -A6 'panicked at' /tmp/log | head -90 | cut -c1-240 || true;tail -17 /tmp/log;exit 1; }
+          awk '/^test result:/ {ok+=$4;fail+=$6;ign+=$8} END {print "pass="ok,"failed="fail,"ignored="ign}' /tmp/log
+          grep 'call_operators_cannot_declare_callable_inputs .* ok' /tmp/log
+          grep 'task_moves_record_fields_before_the_creator_returns .* ok' /tmp/log
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.cranelift 08c65f9a98d881900f55c6493fccdd876ea2e5a4
+          fetch platform-conformance dc2456c9edea9f917c0384b5c76b24980fabb845
+          cd source.cranelift
+          export ATTO_FIXTURES="$root/platform-conformance/fixtures" CARGO_PROFILE_DEV_DEBUG=0
+          cp ../platform-conformance/adapters/cranelift/shared_receivers.rs tests/shared_receiver_conformance.rs
+          rc=0
+          cargo test --locked --no-fail-fast --test nominal_implicit_calls --test shared_receiver_conformance --test nominal_receivers --test nominal_interfaces --test nominal_class_receivers --test shared_library_guests --test scalar_library_native --test library_profile_admission -- --nocapture || rc=$?
+          git ls-files | grep -E '^tests/(nominal.*task|.*[Ff]uture|.*task.*\.rs$)' | head -26 || true
+          exit "$rc"
