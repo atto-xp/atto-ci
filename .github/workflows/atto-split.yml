@@ -1,0 +1,36 @@
+name: Receiver checks
+on: push
+permissions: {}
+jobs:
+  strict:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.rs f1c7a3f5bbee228a15cc20ef08c90bbb494bfbe6
+          cd source.rs
+          cargo test --offline --locked --features local-owner-permissions --test implicit_mutable_receiver --test local_owner_permissions --test local_binding_permission_compat --test field_receivers --test executable_class_mtd
+  legacy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.rs f1c7a3f5bbee228a15cc20ef08c90bbb494bfbe6
+          cd source.rs
+          cargo test --offline --locked  --test implicit_mutable_receiver --test local_owner_permissions --test local_binding_permission_compat --test field_receivers --test executable_class_mtd
