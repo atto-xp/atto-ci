@@ -1,0 +1,34 @@
+name: Atto parity
+on: push
+permissions: {}
+jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.rs 9d055eb14093fde2075f080cec9c69fa13731a02
+          test "$(git -C source.rs rev-parse HEAD^{tree})" = "26b9160b0419ace4baffe2e6b00be244ef7d8065"
+          fetch source.cranelift d0d2e7ad3550266bec7bc5f081961e76e4d8d4e5
+          fetch source.llvm 04ec7d85514f9d7cffc09c35f24886f1a54be0ff
+          fetch spec de2211d693f469b27f2a4ca0bae7335774aefea9
+          fetch platform-conformance e7a3c07bb176f87d871cbda95ce25848fdb27c75
+          for r in spec platform-conformance; do
+            cd "$root/$r"
+            git ls-files | grep -Ei '((payload|task|lambda|function).*(captur|borrow|sendable|ownership)|task.*\.json$|typed-task.*\.md)' | head -55 || :
+            git grep -inE '(implicit.*move|explicit.*take!|moves.*captur|captur.*take!|captur.*independent|E_TASK_BORROW_ESCAPE)' -- '*task*' '*sendable*' '*captur*' | cut -c1-290 | head -54 || :
+          done
+          cd "$root/source.cranelift"
+          git grep -nE '(task capture limit|capture(s|_count).*(16|64))' -- 'src/**/*.rs' 'src/*.rs' | cut -c1-210 | head -34 || :
+          cd "$root/source.llvm"
+          git grep -inE '((capture|argument)(_?count|s|_?size).*(16|64))|(max.*(capture|task.arguments)))' -- 'src/main/cpp/oreslang/runtime/*' | grep -Ei 'task|cap(tur|Count)' | cut -c1-180 | head -24 || :
