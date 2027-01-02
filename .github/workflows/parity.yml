@@ -1,0 +1,111 @@
+name: Atto parity
+on: push
+permissions: {}
+jobs:
+  java:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.java 3d3ec3e7b9bceab18bb069bb21e533cb0883f2ce
+          cd source.java
+          git fetch --depth=1 https://github.com/atto-lang/atto-source.java.git 76516e6463fb28d216c515800eedeaf3343718f7 eb6bee2314cf389bf636b50316a447fe80b255e2
+          git merge-tree --write-tree --merge-base=eb6bee2314cf389bf636b50316a447fe80b255e2 3d3ec3e7b9bceab18bb069bb21e533cb0883f2ce 76516e6463fb28d216c515800eedeaf3343718f7 > /tmp/mergetree || { cat /tmp/mergetree;exit 1; }
+          tree=$(head -1 /tmp/mergetree)
+          git read-tree --reset -u "$tree"
+          test "$(git write-tree)" = "$tree"
+          echo "INTEGRATED 3d3ec3e7b9bceab18bb069bb21e533cb0883f2ce 76516e6463fb28d216c515800eedeaf3343718f7 $tree"
+          git diff --cached --stat | tail -8
+          cd ..
+          fetch platform-conformance db20d046ab44cde6e50ef4f75c1f0acbdfb4c98e
+          url=https://github.com/graalvm/graalvm-ce-builds/releases/download/graal-25.3.4.1/graalvm-community-jdk-25i3-25.0.4.1_linux-x64_bin.tar.gz
+          digest=b2bc38d0c4141426eb44d0eefa3cc172c96faf92727d703b61541699128b6fc7
+          curl -fsSL --retry 3 "$url" -o vm.tgz
+          echo "$digest  vm.tgz" | sha256sum --check -
+          export JAVA_HOME="$root/graalvm"
+          mkdir "$JAVA_HOME"
+          tar -xzf vm.tgz --strip-components=1 -C "$JAVA_HOME"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          
+          cd source.java
+          cat > "$root/central.xml" <<'XML'
+          <settings><mirrors><mirror><id>central-google</id><mirrorOf>central</mirrorOf><url>https://maven-central.storage-download.googleapis.com/maven2</url></mirror></mirrors></settings>
+          XML
+          maven() { mvn -B -ntp -s "$root/central.xml" "$@" || mvn -B -ntp -U "$@"; }
+          cmp ../platform-conformance/contracts/mutable-interface-dispatch-v1.json src/test/resources/conformance/mutable-interface-dispatch-v1.json
+          maven -DfailIfNoTests=true -Dsurefire.rerunFailingTestsCount=0 -Dores.runtime.carriers=native '-Dtest=*Interface*,*Ownership*,*Generic*,*Import*,*Async*,*Suspend*,*Borrow*,*Loan*,*Lent*,*TypeChecker*,*Effect*,*Permission*,*ParserTest,*Callable*,*Task*,*Parameter*,*Library*Test,StaticNominalAotCompilerTest,AttoLibrariesV1Test,*Teardown*Test,*TearDown*Test' test > suite.log 2>&1 || { grep -E 'Tests run:|ERROR|Assertion|Caused by:|Exception|Failures:' suite.log | head -55 | cut -c1-350 || true; exit 1; }
+          grep -E 'LentAcrossWaitsTest|SuspendsDeclarationLeakTest|WaitingInterfaceProgramsTest|DirectInterfaceReceiverTest' suite.log | tail -12
+          grep 'Tests run:' suite.log | tail -1
+          for s in LentAcrossWaitsTest SuspendsDeclarationLeakTest WaitingInterfaceProgramsTest compiler.DirectInterfaceReceiverTest; do
+            grep 'failures="0"' "target/surefire-reports/TEST-dev.oreslang.$s.xml" | grep 'skipped="0"' | cut -c1-200
+          done
+  crane:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.cranelift 08c65f9a98d881900f55c6493fccdd876ea2e5a4
+          cd source.cranelift
+          export CARGO_PROFILE_DEV_DEBUG=0
+          git ls-files | grep -Ei '(tasks?-v1|task_|_task|future|held|suspend)' | grep -Ei '(test.*rs$|\.github/workflows|\.sh$|test.*py$)' | head -22 || true
+          cargo test --locked --test inline_sync_task
+          cargo test --locked --test nominal_implicit_calls --test nominal_receivers --test nominal_interfaces --test nominal_class_receivers --test nominal_borrow_graphs --test nominal_call_site_ownership
+          cargo test --locked --bin orescranelift call_operators_cannot_declare_callable_inputs | tee checked
+          grep -F 'test result: ok. 1 passed' checked
+  profiles:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.atto d4b7475482dea38a8b2b9c158ef63e84ab7888eb
+          fetch source.hdl ff6d902811a57aa9ec6136bcead1086d4370682c
+          fetch source.realtime 74732291bcbc1f95fc9dfd66d72684f18396bedc
+          fetch source.qbe 9c2bf970b32148bdd589ca9a8752e71d76f6dfca
+          fetch source.lean 980b4fe5c1af55d9200e80bb1762776557ff6c27
+          fetch source.haskell 51cd156c0ef25b1e70d8ecc8ba0de8646c955a2e
+          fetch source.rust c7ea168b6535e2dc52c2bdbb168cd734820525d3
+          fetch source.c cc2518c1f2ececcd6991ff7b74cf67e345a002bb
+          fetch source.zig d57aa75bac6584e661b68c3dde1c412a2bfff687
+          fetch source.ocaml b4b367d27d4089baf53b5afeaa216bf7ce6d113d
+          fetch source.mlir 21a30c00a10f92e5d45b7c95e3c73c58d1d37194
+          fetch source.wasmtime 43d92945405f8462fc973fd3b42e5f1a44bfda10
+          fetch source.compcert 54ec46d988c35ae4d177633400f222c4b3e228a2
+          fetch source.gcc f13a337a98e9aa85e36e4656165d080934e460e7
+          fetch source.mini 2a1aed71f456bb1655a2ef74c58e0dbbb006111e
+          for d in source.*;do
+           echo "INDEX $d"
+           printf "lock=%s " "$(test -f "$d/vendor/atto-stdlib/lock.json" && echo yes || echo no)"
+           printf "packages=%s " "$(git -C "$d" ls-files | grep -E '^(Cargo.toml|package.json|Makefile|CMakeLists.txt|[a-z-]+/Cargo.toml|build.zig|go.mod)$' | head -6 | tr '\n' ' ')"
+           printf 'language_files=%s\n' "$(git -C "$d" ls-files | grep -Ec '\.(rs|cpp|hs|c|h|java|zig|cs|ml|mjs|atto)$' || true)"
+           git -C "$d" ls-files | grep -Ei '(receiver|interface|libraries|core.alloc.std|dispatch|shared.stdlib|nominal|atto.stdlib|class.field|class.method)' | grep -vE 'vendor|^stdlib/' | head -8 || true
+          done
