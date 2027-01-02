@@ -1,0 +1,101 @@
+name: Atto parity
+on: push
+permissions: {}
+jobs:
+  java:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.java 4034cf28c21eacaf4f2b5b8329e2e4ae6ce8120f
+          fetch platform-conformance db20d046ab44cde6e50ef4f75c1f0acbdfb4c98e
+          url=https://github.com/graalvm/graalvm-ce-builds/releases/download/graal-25.3.4.1/graalvm-community-jdk-25i3-25.0.4.1_linux-x64_bin.tar.gz
+          digest=b2bc38d0c4141426eb44d0eefa3cc172c96faf92727d703b61541699128b6fc7
+          curl -fsSL --retry 3 "$url" -o vm.tgz
+          echo "$digest  vm.tgz" | sha256sum --check -
+          export JAVA_HOME="$root/graalvm"
+          mkdir "$JAVA_HOME"
+          tar -xzf vm.tgz --strip-components=1 -C "$JAVA_HOME"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          
+          cd source.java
+          cat > "$root/central.xml" <<'XML'
+          <settings><mirrors><mirror><id>central-google</id><mirrorOf>central</mirrorOf><url>https://maven-central.storage-download.googleapis.com/maven2</url></mirror></mirrors></settings>
+          XML
+          maven() { mvn -B -ntp -s "$root/central.xml" "$@" || mvn -B -ntp -U "$@"; }
+          cmp ../platform-conformance/contracts/mutable-interface-dispatch-v1.json src/test/resources/conformance/mutable-interface-dispatch-v1.json
+          maven -DfailIfNoTests=true -Dores.runtime.carriers=native -Dtest=DirectInterfaceReceiverTest,StaticNominalAotCompilerTest,InterfaceReceiverModeTest,MutableInterfaceFormalTest test > suite.log 2>&1 || { grep -E 'Tests run:|ERROR|Assertion|Caused by:|Exception|Failures:' suite.log | head -55 | cut -c1-350 || true; exit 1; }
+          grep 'Tests run:' suite.log
+  crane:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.cranelift 074cd498ff81cd3bf5cb7057eaf418f95d4b6756
+          fetch source.js 8902ed912a31092344354b33309b4e12a7902929
+          fetch source.forge a597a05744c99858b746126d4f070104b65847ad
+          fetch source.rs b3f80f40894611f4112cc63742afe7c80c04041b
+          fetch platform-conformance cb174ef738d041be3cdac19bbbc9fef69e6822fb
+          for d in source.js source.forge; do
+            echo "files $d"
+            git -C "$d" ls-files | grep -Ei '(core.one|^tests/(core|alloc|std)[-_]|^verification/(core|alloc|std)[-_]|byte_bounds|size_math|time.index|random.u32|philox)' | grep -vE '/vendor|^vendor' | head -50 || true
+          done
+          cd source.js
+          node --test tests/core-borrow-ranges-compiled-guest.test.mjs tests/core-types-compiled-guest.test.mjs tests/core-linked-application.test.mjs | tail -14
+          bash tests/run-time-index-guest-v1.sh
+          cd ../source.cranelift
+          cat > tests/dispatch_shared.rs <<'EOF'
+          #[path = "support/nominal_guest.rs"]
+          mod guest;
+          #[test] fn inherited() {assert_eq!(guest::run(r#"
+          define interface Stepper as
+            step(mut self)(int by): void;
+          end
+          define interface Counter extends Stepper as
+            has_value(int n): bool;
+          end
+          define class Up implements Counter as
+            let int n = 10;
+            pub step(mut self)(int by): void { self.n = self.n + by; return; }
+            pub has_value(int n): bool { return self.n eq n; }
+          end
+          define class Down implements Counter as
+            let int n = 32;
+            pub step(int by): void { self.n = self.n - by; return; }
+            pub has_value(int n): bool { return self.n eq n; }
+          end
+          fnc change(mut Stepper s, int n): void { s.step(n); return; }
+          fnc move_by(mut Counter c, int n): void { c.step(n); change(borrow! c, 1); return; }
+          fnc inspect(Counter c, int n): bool { return c.has_value(n); }
+          pub fnc main(): int {
+            val a = new Up();
+            val b = new Down();
+            move_by(borrow! a, 3);
+            move_by(borrow! b, 7);
+            if inspect(a, 14) && inspect(b, 24) do return 42; fi
+            return 0;
+          }
+          "#), Some(42));}
+          EOF
+          export CARGO_PROFILE_DEV_DEBUG=0
+          cargo test --locked --test dispatch_shared
