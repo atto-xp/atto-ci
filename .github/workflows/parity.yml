@@ -1,0 +1,45 @@
+name: Atto parity
+on: push
+permissions: {}
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.rs ed8ab9afb1c6e9125e67413a34efae7c5ddd990e
+          fetch source.java aa01b8fc4849694cf1c2360a3ad9f0ae6da8f990
+          fetch source.graal de69c2607f3ce6034ae35cd602cad2bfef905fea
+          fetch source.net b0e76b19079431b948bbbac4dd93b84d99c62d36
+          fetch source.llvm 04ec7d85514f9d7cffc09c35f24886f1a54be0ff
+          fetch source.forge a597a05744c99858b746126d4f070104b65847ad
+          fetch source.js 8902ed912a31092344354b33309b4e12a7902929
+          fetch source.cranelift a58b5a0d0468170f9b5b40d6071d93658ad7a112
+          fetch platform-conformance db20d046ab44cde6e50ef4f75c1f0acbdfb4c98e
+          fetch spec 667c3c16e4e50dd9229f9affd3c8ff59917bf516
+          fetch common-source 57089615b61268a35836fdd147e6de3551429a43
+          for repo in source.* platform-conformance common-source spec; do
+            echo "inventory $repo"
+            git -C "$repo" ls-files | grep -Ei '(dispat(ch|cher)|interface[-_]|virtual[-_]|/atto[-_]libraries|core[-_]alloc[-_]std|hybrid.*(sh|yml|md)|receiver[-_]|diamond[-_])' | grep -vE '^(vendor|tools/vendor|third.party|node_modules)/|/atto_libraries/|fixtures/.*/[^/]+\.' | head -95 || true
+          done
+          echo "cranelift"
+          cd source.cranelift
+          ls
+          ls tests | grep -Ei 'method|class|overrid|inherit|interface|dispatch|trait|virtual|librar|receiv|borrow|dyn|implicit'
+          cd ../source.rs
+          git grep -n -e "local-owner-permissions" -- ':!vendor*' | head -90
+          cd ../source.graal
+          git grep -in -e '25.3.4.1' -e 'native-hybrid' -- '.github/workflows/*.yml' '*.sh' | head -50 || true
+          echo "tools"
+          ls /usr/lib/jvm
+          curl -fsSL 'https://api.github.com/repos/graalvm/graalvm-ce-builds/releases?per_page=18' | jq -r '.[].tag_name' || true
