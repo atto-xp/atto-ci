@@ -1,0 +1,25 @@
+name: Receiver checks
+on: push
+permissions: {}
+jobs:
+  javascript:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.js 9f95111e76c3e01dce67e0f4276778970a1397b8
+          cd source.js
+          node --test tests/*.test.mjs > "$RUNNER_TEMP/suite" 2>&1 || {
+            grep -A12 '^not ok' "$RUNNER_TEMP/suite" | head -130
+            tail -10 "$RUNNER_TEMP/suite"
+            exit 1
+          }
+          tail -10 "$RUNNER_TEMP/suite"
