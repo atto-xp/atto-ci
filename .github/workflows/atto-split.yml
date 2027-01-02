@@ -1,0 +1,25 @@
+name: Receiver checks
+on: push
+permissions: {}
+jobs:
+  js:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "d948b24ff0f8f5aed4def336b829eb370975dda4"
+          fetch source.js 9f95111e76c3e01dce67e0f4276778970a1397b8
+          (cd platform-conformance && node --test tests/core-alloc-std-v2.test.mjs)
+          cd source.js
+          node --test tests/direct-field-receivers.test.mjs tests/scalar-receiver.test.mjs
+          node --input-type=module < ../platform-conformance/adapters/js/implicit-receiver-v1.mjs
+          node --test tests/core-callable-boundary.test.mjs tests/literal-receiver.test.mjs tests/class-receiver-calls.test.mjs tests/program-*v2.test.mjs tests/class-methods-compat-v1.test.mjs tests/final-receiver.test.mjs tests/scalar-receiver.test.mjs
+
