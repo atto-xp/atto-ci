@@ -1,0 +1,24 @@
+name: Receiver checks
+on: push
+permissions: {}
+jobs:
+  layers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch spec 75b0328df56148b81bc1b3952dad79d97272622f
+          fetch source.rs 0e8fc57eebbba9c9569c6c9b704a852d5a394693
+          cd spec
+          git ls-files | grep -Ei 'arrow|transfer|move|loan' | grep -E '(md|json)$' | head -55
+          git grep -inE 'set x <- y|set .* <- .*loan|arrow.*loan|arrow.*borrow' -- decisions spec language | cut -c1-190 | head -35
+          cd ../source.rs
+          git grep -nE 'set x <- y|set x <- .*;|set .* <- .*loan' -- 'tests/*arrow*' | cut -c1-160 | head -23
