@@ -1,0 +1,60 @@
+name: Atto parity
+on: push
+permissions: {}
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.graal de69c2607f3ce6034ae35cd602cad2bfef905fea
+          fetch platform-conformance db20d046ab44cde6e50ef4f75c1f0acbdfb4c98e
+          url=https://github.com/graalvm/graalvm-ce-builds/releases/download/graal-25.3.4.1/graalvm-community-jdk-25i3-25.0.4.1_linux-x64_bin.tar.gz
+          digest=b2bc38d0c4141426eb44d0eefa3cc172c96faf92727d703b61541699128b6fc7
+          curl -fsSL --retry 3 "$url" -o vm.tgz
+          echo "$digest  vm.tgz" | sha256sum --check -
+          export JAVA_HOME="$root/graalvm"
+          mkdir "$JAVA_HOME"
+          tar -xzf vm.tgz --strip-components=1 -C "$JAVA_HOME"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          cd source.graal
+          native-image --version
+          bash scripts/verify-native-image-component-version.sh
+          cat > "$root/central.xml" <<'XML'
+          <settings><mirrors><mirror><id>central-google</id><mirrorOf>central</mirrorOf><url>https://maven-central.storage-download.googleapis.com/maven2</url></mirror></mirrors></settings>
+          XML
+          maven() { mvn -B -ntp -s "$root/central.xml" "$@" || mvn -B -ntp -U "$@"; }
+          maven -Pnative-hybrid -DskipTests -Dnative.image.optimization=-Ob package > build.log 2>&1 || { grep -E 'Error:|Error |error:|Exception|Caused by:|ERROR|Fatal' build.log | head -60; tail -25 build.log; exit 1; }
+          tail -20 build.log
+          ./target/ores-hybrid --build-info
+          export profile=hybrid
+          bin=./target/ores-hybrid
+          "$bin" --mode=hybrid --platform=linux ../platform-conformance/adapters/graal/scalar-loop.atto
+          cp ../platform-conformance/adapters/graal/scalar-loop.atto "$root/short.atto"
+          sed 's/i < 1000;/i < 2000000;/' "$root/short.atto" > "$root/warm.atto"
+          for opts in immediate warm; do
+            if [ "$opts" = immediate ];then
+              flags=(-Dpolyglot.engine.AllowExperimentalOptions=true -Dpolyglot.engine.CompileImmediately=true -Dpolyglot.engine.BackgroundCompilation=false)
+              guest="$root/short.atto"
+            else
+              flags=()
+              guest="$root/warm.atto"
+            fi
+            if timeout 90 "$bin" -Dores.compiledFunctions=off -Dores.scalarLoops=on -Dpolyglot.engine.TraceCompilation=true "${flags[@]}" --mode=hybrid --platform=linux "$guest" > "$opts.out" 2> "$opts.trace";then
+              echo "$opts: $(cat "$opts.out")"; head -14 "$opts.trace" | cut -c1-250
+              if grep -Eq 'opt done .*for +[|]Tier 2[|]' "$opts.trace" && grep -Eq 'opt done .*step +[|]Tier 2[|]' "$opts.trace";then exit 0; fi
+            else cat "$opts.out"; head -12 "$opts.trace"; fi
+          done
+          git grep -n 'Context.newBuilder' -- src/main/java | head -25 || true
+          grep -E '(Truffle|runtime compilation|TruffleRuntime|[Ww]arning:)' build.log | tail -10 | cut -c1-260 || true
+          exit 1
