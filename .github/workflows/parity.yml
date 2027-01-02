@@ -1,0 +1,115 @@
+name: Atto parity
+on: push
+permissions: {}
+jobs:
+  hybrid:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.graal de69c2607f3ce6034ae35cd602cad2bfef905fea
+          fetch platform-conformance db20d046ab44cde6e50ef4f75c1f0acbdfb4c98e
+          url=https://github.com/graalvm/graalvm-ce-builds/releases/download/graal-25.3.4.1/graalvm-community-jdk-25i3-25.0.4.1_linux-x64_bin.tar.gz
+          digest=b2bc38d0c4141426eb44d0eefa3cc172c96faf92727d703b61541699128b6fc7
+          curl -fsSL --retry 3 "$url" -o vm.tgz
+          echo "$digest  vm.tgz" | sha256sum --check -
+          export JAVA_HOME="$root/graalvm"
+          mkdir "$JAVA_HOME"
+          tar -xzf vm.tgz --strip-components=1 -C "$JAVA_HOME"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          cd source.graal
+          native-image --version
+          bash scripts/verify-native-image-component-version.sh
+          cat > "$root/central.xml" <<'XML'
+          <settings><mirrors><mirror><id>central-google</id><mirrorOf>central</mirrorOf><url>https://maven-central.storage-download.googleapis.com/maven2</url></mirror></mirrors></settings>
+          XML
+          maven() { mvn -B -ntp -s "$root/central.xml" "$@" || mvn -B -ntp -U "$@"; }
+          maven -Pnative-hybrid -DskipTests -Dnative.image.optimization=-Ob package > build.log 2>&1 || { grep -E 'Error:|Error |error:|Exception|Caused by:|ERROR|Fatal' build.log | head -60; tail -25 build.log; exit 1; }
+          tail -20 build.log
+          ./target/ores-hybrid --build-info
+          export profile=hybrid
+          bin=./target/ores-hybrid
+          "$bin" --mode=hybrid --platform=linux ../platform-conformance/adapters/graal/scalar-loop.atto
+          for settings in '-Dpolyglot.engine.CompileImmediately=true -Dpolyglot.engine.BackgroundCompilation=false' '-Dpolyglot.engine.BackgroundCompilation=false' ''; do
+            if "$bin" -Dores.compiledFunctions=off -Dores.scalarLoops=on -Dpolyglot.engine.TraceCompilation=true $settings --mode=hybrid --platform=linux ../platform-conformance/adapters/graal/scalar-loop.atto >guest.out 2>trace; then
+              cat guest.out; head -30 trace
+              if grep -q 'opt done .*for ' trace; then exit 0; fi
+            else cat guest.out; head -16 trace; fi
+          done
+          exit 1
+  cranelift:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.cranelift a58b5a0d0468170f9b5b40d6071d93658ad7a112
+          fetch platform-conformance db20d046ab44cde6e50ef4f75c1f0acbdfb4c98e
+          cd source.cranelift
+          rustc --version
+          export CARGO_PROFILE_DEV_DEBUG=0
+          cargo build --locked --bin orescranelift
+          bin=target/debug/orescranelift
+          cp -r ../platform-conformance/fixtures/{implicit-receiver-v1,mutable-receiver-v1,core-alloc-std-v2} .
+          mkdir inheritance
+          python3 - <<'PY'
+          import json,pathlib
+          for i,(program,e) in enumerate(json.load(open("../platform-conformance/contracts/mutable-interface-dispatch-v1.json"))):
+              pathlib.Path(f"inheritance/case{i}.atto").write_text(program)
+          PY
+          for file in inheritance/*.atto {implicit-receiver-v1,mutable-receiver-v1,core-alloc-std-v2}/*.atto; do
+            if "$bin" emit-hosted-nominal-object-v1 "$file" >guest.o 2>diag; then
+              echo "object $(basename "$file") $(stat -c%s guest.o)"
+            else echo "rejection $(basename "$file") $(head -c220 diag)"; fi
+          done
+          cargo test --locked --test nominal_class_receivers --test nominal_interfaces --test nominal_receivers --test shared_library_guests --test scalar_library_native --test library_profile_admission
+  suites:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.java aa01b8fc4849694cf1c2360a3ad9f0ae6da8f990
+          fetch source.llvm 04ec7d85514f9d7cffc09c35f24886f1a54be0ff
+          fetch source.graal de69c2607f3ce6034ae35cd602cad2bfef905fea
+          fetch source.net b0e76b19079431b948bbbac4dd93b84d99c62d36
+          fetch source.js 8902ed912a31092344354b33309b4e12a7902929
+          fetch source.rs ed8ab9afb1c6e9125e67413a34efae7c5ddd990e
+          fetch source.forge a597a05744c99858b746126d4f070104b65847ad
+          fetch source.cranelift a58b5a0d0468170f9b5b40d6071d93658ad7a112
+          fetch platform-conformance db20d046ab44cde6e50ef4f75c1f0acbdfb4c98e
+          fetch common-source 57089615b61268a35836fdd147e6de3551429a43
+          fetch spec 667c3c16e4e50dd9229f9affd3c8ff59917bf516
+          for d in source.* platform-conformance common-source; do
+            echo "repo $d"
+            git -C "$d" grep -ilE '(mutable.?interface.?dispatch|AttoLibrariesV1|atto.libraries.v1|atto_libraries.mjs|[cC]ore.[aA]lloc.[sS]td.v2|core_alloc_std|shared_library_guests|library_guest[s]?\.)' -- .github/ tests/ src/test/ verification/ scripts/ tools/ adapters/ | head -55 || true
+            git -C "$d" ls-files | grep -Ei '(lib(rary|raries)|dispatch|core.alloc.std|implicit.receiver|mutable.receiver)' | grep -Ei '(guest|parity|dispatch.*(Test|guest)|[.]github|[Tt]est.*dispatch)' | grep -vE 'generated|/vendor/' | head -40 || true
+          done
