@@ -1,0 +1,24 @@
+name: Receiver checks
+on: push
+permissions: {}
+jobs:
+  layers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch spec 75b0328df56148b81bc1b3952dad79d97272622f
+          fetch source.rs 55abd0e452c0f673945743d5f33b62d6120aea6a
+          fetch source.js aa9a5d48f0c9d45e99e052e9677fdf8fcc2219ed
+          git -C spec grep -inE 'let mut|plain .let.|read-only referent|rebindable.*read' -- 'spec/27*' 'language/*bind*' 'language/*mutab*' | cut -c1-182 | head -50
+          git -C source.rs grep -nE 'can_write_referent|LetMutOwner' -- 'src/*.rs' | head -48
+          git -C source.rs grep -l 'mut self)(' -- 'tests/*.rs' | head -35
+          git -C source.js grep -nE 'closed-receiver|E_RECEIVER_ARITY|E_RECEIVER_PRIVATE|E_RECEIVER_MUT|\bset read <-' -- tests src | cut -c1-163 | head -25
