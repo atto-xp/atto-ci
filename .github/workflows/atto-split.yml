@@ -1,0 +1,86 @@
+name: Receiver checks
+on: push
+permissions: {}
+jobs:
+  graal-hosted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          curl -fsSL --retry 2 'https://api.github.com/repos/graalvm/labs-openjdk/releases/tags/jvmci-25.3-b22' -o release.json
+          jq -rc '.assets[]| select(.name|endswith("-linux-amd64.tar.gz")) | {name,digest,browser_download_url}' release.json
+          pin='labsjdk-ce-25.0.4.1+1-jvmci-25.3-b22-linux-amd64.tar.gz'
+          url=$(jq -er --arg pin "$pin" '.assets[]|select(.name==$pin).browser_download_url' release.json)
+          sum=$(jq -er --arg pin "$pin" '.assets[]|select(.name==$pin).digest | select(startswith("sha256:")) | split(":")[1]' release.json)
+          curl -fsSL --retry 2 "$url" -o jdk.tgz
+          echo "$sum  jdk.tgz" | sha256sum --check -
+          export JAVA_HOME="$PWD/labs"
+          mkdir -p "$JAVA_HOME"
+          tar -xf jdk.tgz --strip-components=1 -C "$JAVA_HOME"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          fetch source.graal 0845e48756e4b9112dba3930007a7aab6dd3f44d
+          fetch platform-conformance b3b3073357b3c57a2aeb0b50c2546b8b01f6228f
+          cp platform-conformance/adapters/graal/ImplicitSelfDifferentialTest.java source.graal/src/test/java/dev/oreslang/
+          cd source.graal
+          flags=()
+          args=()
+            cat > ../pom.xml <<'POM'
+          <project>
+             <modelVersion>4.0.0</modelVersion>
+             <groupId>dev.atto.probe</groupId><artifactId>jit</artifactId><version>1.0</version>
+             <dependencies>
+               <dependency><groupId>org.graalvm.compiler</groupId><artifactId>compiler</artifactId><version>25.3.4.1</version></dependency>
+             </dependencies>
+          </project>
+          POM
+            mvn -ntp -B -f ../pom.xml dependency:copy-dependencies -DoutputDirectory="$PWD/../jvmci"
+            ls -l ../jvmci
+            flags=(-XX:+UnlockExperimentalVMOptions -XX:+EnableJVMCI --upgrade-module-path="$PWD/../jvmci" --add-modules=jdk.graal.compiler)
+            java "${flags[@]}" --list-modules | grep -E 'vm.compiler|graal|vm.ci'
+          mvn -ntp -B "${args[@]}" compile dependency:build-classpath -Dmdep.outputFile=target/classpath.txt
+          cat > Probe.java <<'JAVA'
+          public class Probe {
+            public static void main(String[] args) throws Exception {
+              var out = new java.io.ByteArrayOutputStream();
+              try (var c = org.graalvm.polyglot.Context.newBuilder(dev.oreslang.OresLanguage.ID)
+                .allowExperimentalOptions(true).out(out)
+                .option("engine.CompileImmediately","true")
+                .option("engine.BackgroundCompilation","false")
+                .option("engine.TraceCompilation","true").build()) {
+                c.eval(dev.oreslang.OresLanguage.ID, """
+                  fnc step(int x): int { return x + 3; }
+                  pub fnc main(): void {
+                    let int total = 0;
+                    for (let int i = 0; i < 1000; set i <- i + 1) { set total <- step(total); }
+                    stdio.stdout.write(total);
+                    stdio.stdout.write("|");
+                    stdio.stdout.write(process.descriptor.scalar_loop_chunks);
+                    return;
+                  }
+                  """);
+              }
+              System.out.println("guest output=" + out);
+              if (!"3000|8".equals(out.toString())) throw new AssertionError(out.toString());
+            }
+          }
+          JAVA
+          java "${flags[@]}" --enable-native-access=ALL-UNNAMED -Dores.runtime.carriers=native -Dores.compiledFunctions=off -Dores.scalarLoops=on -cp "target/classes:$(cat target/classpath.txt)" Probe.java 2>&1 | tee trace
+          grep 'opt done' trace
+          mvn -B -ntp "${args[@]}" "-DargLine=${flags[*]}" -Dores.runtime.carriers=native -Ddispatch.corpus="$PWD/../platform-conformance/fixtures/implicit-receiver-v1" -Dtest=ImplicitSelfDifferentialTest,ScalarLoopNodesTest#compiledLoopsMatchTheEvaluator,SourceCodeTest#compiledFunctionsMatchTheEvaluator -DfailIfNoTests=true test
+          for suite in ScalarLoopNodesTest SourceCodeTest ImplicitSelfDifferentialTest; do
+            count=1
+            if [[ "$suite" == ImplicitSelfDifferentialTest ]]; then count=22; fi
+            grep "tests=\"$count\"" "target/surefire-reports/TEST-dev.oreslang.$suite.xml" | grep 'skipped="0"'
+          done
