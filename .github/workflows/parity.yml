@@ -1,0 +1,124 @@
+name: Atto parity
+on: push
+permissions: {}
+jobs:
+  net:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.net b0e76b19079431b948bbbac4dd93b84d99c62d36
+          cd source.net
+          mkdir -p verification/LayerProbe
+          cat > verification/LayerProbe/LayerProbe.csproj <<'XML'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+            <ItemGroup>
+              <ProjectReference Include="../../compiler/Ores.Net.Compiler.Core/Ores.Net.Compiler.Core.csproj" />
+              <Compile Include="../Ores.Net.Tests/AttoLibrariesV1SelfTest.cs" />
+            </ItemGroup>
+          </Project>
+          XML
+          echo 'AttoLibrariesV1SelfTest.Run();' > verification/LayerProbe/Program.cs
+          dotnet run -c Release --project verification/LayerProbe | tee lib.log
+          grep '^ATTO_LIBRARIES_V1 net ' lib.log
+  llvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.llvm 04ec7d85514f9d7cffc09c35f24886f1a54be0ff
+          sudo apt-get update -qq
+          sudo apt-get install -y llvm-dev clang
+          cmake -S source.llvm -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON > /tmp/config.log
+          cmake --build build --target oreslang-llvmc --parallel 3 > /tmp/build.log 2>&1 || { tail -35 /tmp/build.log; exit 1; }
+          cd source.llvm
+          python3 tests/atto_libraries_v1.py --compiler ../build/oreslang-llvmc --clang clang
+  graal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.graal de69c2607f3ce6034ae35cd602cad2bfef905fea
+          fetch platform-conformance db20d046ab44cde6e50ef4f75c1f0acbdfb4c98e
+          url=https://github.com/graalvm/graalvm-ce-builds/releases/download/graal-25.3.4.1/graalvm-community-jdk-25i3-25.0.4.1_linux-x64_bin.tar.gz
+          digest=b2bc38d0c4141426eb44d0eefa3cc172c96faf92727d703b61541699128b6fc7
+          curl -fsSL --retry 3 "$url" -o vm.tgz
+          echo "$digest  vm.tgz" | sha256sum --check -
+          export JAVA_HOME="$root/graalvm"
+          mkdir "$JAVA_HOME"
+          tar -xzf vm.tgz --strip-components=1 -C "$JAVA_HOME"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          
+          cd source.graal
+          cat > "$root/central.xml" <<'XML'
+          <settings><mirrors><mirror><id>central-google</id><mirrorOf>central</mirrorOf><url>https://maven-central.storage-download.googleapis.com/maven2</url></mirror></mirrors></settings>
+          XML
+          maven() { mvn -B -ntp -s "$root/central.xml" "$@" || mvn -B -ntp -U "$@"; }
+          cmp ../platform-conformance/contracts/mutable-interface-dispatch-v1.json src/test/resources/conformance/mutable-interface-dispatch-v1.json
+          maven -DfailIfNoTests=true -Dores.runtime.carriers=native -Dtest=AttoLibrariesV1Test,AttoAllocLibraryGuestTest,MutableInterfaceFormalTest,InterfaceReceiverModeTest,StaticDispatchAotBoundaryTest test > suite.log 2>&1 || { grep -E 'Tests run:|ERROR|Assertion|Caused by:|Exception|Failures:' suite.log | tail -38 | cut -c1-300; exit 1; }
+          grep 'Tests run:' suite.log
+  java:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.java aa01b8fc4849694cf1c2360a3ad9f0ae6da8f990
+          fetch platform-conformance db20d046ab44cde6e50ef4f75c1f0acbdfb4c98e
+          url=https://github.com/graalvm/graalvm-ce-builds/releases/download/graal-25.3.4.1/graalvm-community-jdk-25i3-25.0.4.1_linux-x64_bin.tar.gz
+          digest=b2bc38d0c4141426eb44d0eefa3cc172c96faf92727d703b61541699128b6fc7
+          curl -fsSL --retry 3 "$url" -o vm.tgz
+          echo "$digest  vm.tgz" | sha256sum --check -
+          export JAVA_HOME="$root/graalvm"
+          mkdir "$JAVA_HOME"
+          tar -xzf vm.tgz --strip-components=1 -C "$JAVA_HOME"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          
+          cd source.java
+          cat > "$root/central.xml" <<'XML'
+          <settings><mirrors><mirror><id>central-google</id><mirrorOf>central</mirrorOf><url>https://maven-central.storage-download.googleapis.com/maven2</url></mirror></mirrors></settings>
+          XML
+          maven() { mvn -B -ntp -s "$root/central.xml" "$@" || mvn -B -ntp -U "$@"; }
+          cmp ../platform-conformance/contracts/mutable-interface-dispatch-v1.json src/test/resources/conformance/mutable-interface-dispatch-v1.json
+          maven -DfailIfNoTests=true -Dores.runtime.carriers=native -Dtest=AttoLibrariesV1Test,AttoAllocLibraryGuestTest,MutableInterfaceFormalTest,InterfaceReceiverModeTest,StaticDispatchAotBoundaryTest test > suite.log 2>&1 || { grep -E 'Tests run:|ERROR|Assertion|Caused by:|Exception|Failures:' suite.log | tail -38 | cut -c1-300; exit 1; }
+          grep 'Tests run:' suite.log
