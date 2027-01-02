@@ -1,0 +1,37 @@
+name: Receiver checks
+on: push
+permissions: {}
+jobs:
+  rust-owners:
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [strict, compatibility]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.rs 2b21f05ceac4c8f5c7f3f89082ee31bd2daf83de
+          cd source.rs
+          flags=()
+          if [[ "${{ matrix.profile }}" == strict ]]; then flags=(--features local-owner-permissions); fi
+          export CARGO_PROFILE_TEST_DEBUG=0
+          log="$RUNNER_TEMP/suite"
+          rc=0
+          cargo test --offline --locked "${flags[@]}" --no-fail-fast --lib --tests > "$log" 2>&1 || rc=$?
+          awk '/^test result:/ {ok+=$4; fail+=$6; ign+=$8} END {print "pass="ok,"failed="fail,"ignored="ign}' "$log"
+          grep -E '(^error|^test result: FAILED|^test .* FAILED$)' "$log" || true
+          grep -A5 "^thread " "$log" | cut -c1-210 | head -400 || true
+          grep -E '^tests/fixtures/(pass|fail)/' "$log" | cut -c1-180 || true
+          exit "$rc"
