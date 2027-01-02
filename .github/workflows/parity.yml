@@ -1,0 +1,99 @@
+name: Atto parity
+on: push
+permissions: {}
+jobs:
+  inherited:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.java f4461fd32ffe520726eb63cbe462f2d3b0f772e3
+          cd source.java
+          git fetch --depth=1 https://github.com/atto-lang/atto-source.java.git 76516e6463fb28d216c515800eedeaf3343718f7 eb6bee2314cf389bf636b50316a447fe80b255e2
+          git merge-tree --write-tree --merge-base=eb6bee2314cf389bf636b50316a447fe80b255e2 f4461fd32ffe520726eb63cbe462f2d3b0f772e3 76516e6463fb28d216c515800eedeaf3343718f7 > /tmp/mergetree || { cat /tmp/mergetree;exit 1; }
+          tree=$(head -1 /tmp/mergetree)
+          git read-tree --reset -u "$tree"
+          test "$(git write-tree)" = "$tree"
+          echo "INTEGRATED f4461fd32ffe520726eb63cbe462f2d3b0f772e3 76516e6463fb28d216c515800eedeaf3343718f7 $tree"
+          git diff --cached --stat | tail -8
+          cd ..
+          fetch platform-conformance db20d046ab44cde6e50ef4f75c1f0acbdfb4c98e
+          url=https://github.com/graalvm/graalvm-ce-builds/releases/download/graal-25.3.4.1/graalvm-community-jdk-25i3-25.0.4.1_linux-x64_bin.tar.gz
+          digest=b2bc38d0c4141426eb44d0eefa3cc172c96faf92727d703b61541699128b6fc7
+          curl -fsSL --retry 3 "$url" -o vm.tgz
+          echo "$digest  vm.tgz" | sha256sum --check -
+          export JAVA_HOME="$root/graalvm"
+          mkdir "$JAVA_HOME"
+          tar -xzf vm.tgz --strip-components=1 -C "$JAVA_HOME"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          
+          cd source.java
+          cat > "$root/central.xml" <<'XML'
+          <settings><mirrors><mirror><id>central-google</id><mirrorOf>central</mirrorOf><url>https://maven-central.storage-download.googleapis.com/maven2</url></mirror></mirrors></settings>
+          XML
+          maven() { mvn -B -ntp -s "$root/central.xml" "$@" || mvn -B -ntp -U "$@"; }
+          cmp ../platform-conformance/contracts/mutable-interface-dispatch-v1.json src/test/resources/conformance/mutable-interface-dispatch-v1.json
+          maven -DfailIfNoTests=true -Dsurefire.rerunFailingTestsCount=0 -Dores.runtime.carriers=native '-Dtest=*Interface*,*Ownership*,*Generic*,*Import*,*Async*,*Suspend*,*Borrow*,*Loan*,*Lent*,*TypeChecker*,*Effect*,*Permission*,*ParserTest,*Callable*,*Task*,*Parameter*,*Library*Test,StaticNominalAotCompilerTest' test > suite.log 2>&1 || { grep -E 'Tests run:|ERROR|Assertion|Caused by:|Exception|Failures:' suite.log | head -55 | cut -c1-350 || true; exit 1; }
+          grep -E 'LentAcrossWaitsTest|SuspendsDeclarationLeakTest|WaitingInterfaceProgramsTest|DirectInterfaceReceiverTest' suite.log | tail -12
+          grep 'Tests run:' suite.log | tail -1
+          for s in LentAcrossWaitsTest SuspendsDeclarationLeakTest WaitingInterfaceProgramsTest compiler.DirectInterfaceReceiverTest; do
+            grep 'failures="0"' "target/surefire-reports/TEST-dev.oreslang.$s.xml" | grep 'skipped="0"' | cut -c1-200
+          done
+  borrows:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.rs 7e9724baeb56b7a7599ff403f0ff7d6f4d462137
+          cd source.rs
+          git fetch --depth=1 https://github.com/atto-lang/atto-source.rs.git 169bfee76262492d7857b4d5355cad0d00959c33 ed8ab9afb1c6e9125e67413a34efae7c5ddd990e
+          git merge-tree --write-tree --merge-base=ed8ab9afb1c6e9125e67413a34efae7c5ddd990e 7e9724baeb56b7a7599ff403f0ff7d6f4d462137 169bfee76262492d7857b4d5355cad0d00959c33 > /tmp/mergetree || { cat /tmp/mergetree;exit 1; }
+          tree=$(head -1 /tmp/mergetree)
+          git read-tree --reset -u "$tree"
+          test "$(git write-tree)" = "$tree"
+          echo "INTEGRATED 7e9724baeb56b7a7599ff403f0ff7d6f4d462137 169bfee76262492d7857b4d5355cad0d00959c33 $tree"
+          git diff --cached --stat | tail -8
+          export CARGO_PROFILE_DEV_DEBUG=0 RUST_MIN_STACK=16777216
+          rustup toolchain install 1.85.1 --profile minimal --component clippy --no-self-update
+          export RUSTUP_TOOLCHAIN=1.85.1
+          cargo clippy --offline --locked --all-targets -- -D warnings
+          rustup target add --toolchain 1.85.1 wasm32-unknown-unknown
+          flags=()
+          rustup target add wasm32-unknown-unknown
+          cargo build --offline --locked --release --bin attoc "${flags[@]}"
+          export ATTOC="$PWD/target/release/attoc"
+          cargo rustc --offline --locked --release --lib --target wasm32-unknown-unknown --crate-type cdylib "${flags[@]}" -- -C link-arg=--max-memory=67108864
+          export ATTO_RUST_WASM_COMPILER=target/wasm32-unknown-unknown/release/atto_compiler.wasm
+          node tests/conformance.mjs > /tmp/conform 2>&1 || { tail -25 /tmp/conform | cut -c1-240; exit 1; }
+          tail -1 /tmp/conform
+          node --test tests/browser_project_v1_wasm.test.mjs >/tmp/proj 2>&1 || { grep -A17 '^not ok' /tmp/proj | cut -c1-240; exit 1; }
+          tail -10 /tmp/proj
+          node tests/extension_imports_guest.mjs target/release/attoc "$ATTO_RUST_WASM_COMPILER"
+          node tests/extension_package_guest.mjs target/release/attoc
+          export ATTO_COMPILER_WASM="$ATTO_RUST_WASM_COMPILER" ATTO_COMPILER_BIN="$ATTOC"
+          rc=0
+          for t in testing-scalar-atto-guest checked-const-overflow-guest aot_no_fallback_guest extension_methods_guest canonical_identity_v2 io_shorthand_guest parentheses_guest pair_value_guest enum_fields_guest immediate_await_guest directional_scalar_guest bitwise_guest typed_lambda_guest newtype-scalar-guest newtype-runtime-guest select_default_guest default_stack_binary_guest callable_guest_execution multi_direct_lambda_guest collection-layout-guest-execution contextual-new-guest type_casting_guest_execution defer_recover_guest call_depth_guest target_syntax_wasm bitwise_browser_compiler newtype-typed-result-browser-parity; do
+            echo "running $t"
+            if node "tests/$t.mjs" > /tmp/res 2>&1;then tail -1 /tmp/res | cut -c1-190;else echo "FAILED $t";head -18 /tmp/res | cut -c1-230;rc=1;fi
+          done
+          exit "$rc"
