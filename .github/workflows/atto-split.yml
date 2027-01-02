@@ -1,0 +1,66 @@
+name: Receiver checks
+on: push
+permissions: {}
+jobs:
+  graal-hosted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      evidence: ${{ steps.check.outputs.evidence }}
+      mode: ${{ steps.check.outputs.mode }}
+    steps:
+      - id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "66b1802eb7409ec28c347a91fc4ad3afc0a7388a"
+          fetch source.graal 0845e48756e4b9112dba3930007a7aab6dd3f44d
+          adapter="$root/platform-conformance/adapters/graal"
+          # The stock JDK 25 runner lacks the JVMCI interface required by Graal 25.3.4.1.
+          curl --fail --silent --show-error --location --retry 2 \
+            'https://github.com/graalvm/labs-openjdk/releases/download/jvmci-25.3-b22/labsjdk-ce-25.0.4.1%2B1-jvmci-25.3-b22-linux-amd64.tar.gz' -o jdk.tgz
+          echo '5485083cd33256b867b085090cf2abf5426472a69145d8c848e4cf13ab6803a1  jdk.tgz' | sha256sum --check -
+          export JAVA_HOME="$root/labs"
+          mkdir "$JAVA_HOME"
+          tar -xf jdk.tgz --strip-components=1 -C "$JAVA_HOME"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          mvn -B -ntp -f "$adapter/jvmci-pom.xml" org.apache.maven.plugins:maven-dependency-plugin:3.11.0:copy-dependencies -DoutputDirectory="$root/jvmci"
+          flags=(-XX:+UnlockExperimentalVMOptions -XX:+EnableJVMCI --upgrade-module-path="$root/jvmci" --add-modules=jdk.graal.compiler)
+          cp "$adapter/ImplicitSelfDifferentialTest.java" source.graal/src/test/java/dev/oreslang/
+          cd source.graal
+          mvn -B -ntp compile dependency:build-classpath -Dmdep.outputFile=target/classpath.txt
+          java "${flags[@]}" --enable-native-access=ALL-UNNAMED -Dores.runtime.carriers=native \
+            -Dores.compiledFunctions=off -Dores.scalarLoops=on -cp "target/classes:$(cat target/classpath.txt)" \
+            "$adapter/OptimizationProbe.java" "$adapter/scalar-loop.atto" 2>&1 | tee target/optimizer.trace
+          # A compiled host root alone is insufficient. Require both guest targets at tier 2.
+          for target in for step; do
+            grep -E "^\[engine\] opt done .*id=[0-9]+ +$target +[|]Tier 2[|]" target/optimizer.trace
+          done
+          check_suite() {
+            grep "tests=\"$2\"" "target/surefire-reports/TEST-dev.oreslang.$1.xml" | grep 'skipped="0"' | grep 'errors="0"' | grep 'failures="0"'
+          }
+          run_receivers() {
+            local mode=$1 vm=$2 tests=$3
+            rm -rf target/surefire-reports
+            mvn -B -ntp "-DargLine=$vm" -Dores.runtime.carriers=native \
+              -Ddispatch.corpus="$root/platform-conformance/fixtures/implicit-receiver-v1" \
+              -Ddispatch.mode.report="$PWD/target/$mode" "-Dtest=$tests" -DfailIfNoTests=true test
+            check_suite ImplicitSelfDifferentialTest 22
+            test "$(cat "target/$mode")" = "$mode"
+          }
+          run_receivers jvm-truffle-interpreter-only '-Dtruffle.UseFallbackRuntime=true' ImplicitSelfDifferentialTest
+          run_receivers jvm-truffle-optimizing-runtime "${flags[*]}" \
+            'ImplicitSelfDifferentialTest,ScalarLoopNodesTest#compiledLoopsMatchTheEvaluator,SourceCodeTest#compiledFunctionsMatchTheEvaluator'
+          check_suite ScalarLoopNodesTest 1
+          check_suite SourceCodeTest 1
+          echo "mode=$(cat target/jvm-truffle-interpreter-only),$(cat target/jvm-truffle-optimizing-runtime)" >> "$GITHUB_OUTPUT"
+          echo "evidence=$(git -C "$root/source.graal" rev-parse HEAD):$(git -C "$root/source.graal" rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
