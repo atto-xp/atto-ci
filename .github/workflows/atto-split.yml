@@ -1,0 +1,50 @@
+name: Receiver checks
+on: push
+permissions: {}
+jobs:
+  graal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          java-version: '25'
+          distribution: graalvm
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "d948b24ff0f8f5aed4def336b829eb370975dda4"
+          fetch source.graal 80e2986fe145d07e85e10b0fa7607b4c33e0e724
+          cp platform-conformance/adapters/java/ImplicitSelfDifferentialTest.java source.graal/src/test/java/dev/oreslang/
+          cd source.graal
+          mvn -B -ntp -Dores.runtime.carriers=native -Ddispatch.corpus="$PWD/../platform-conformance/fixtures/implicit-receiver-v1" -Dtest=ImplicitSelfDifferentialTest -DfailIfNoTests=true test
+          grep 'tests="16"' target/surefire-reports/TEST-dev.oreslang.ImplicitSelfDifferentialTest.xml | grep 'skipped="0"'
+  java:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          java-version: '25'
+          distribution: graalvm
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "d948b24ff0f8f5aed4def336b829eb370975dda4"
+          fetch source.java 6d87da62693993aaad3e1dabecc391782894b684
+          cd source.java
+          ls src/main/java/dev/oreslang/compiler | head -150
+          git ls-files | grep -Ei '((aot|jvm|bytecode|direct).*(class|cli|receiver|dispatch)|(receiver|dispatch).*aot|/compiler/.*Cli.java|workflows/.*(direct|aot))' | head -130
+          mvn -B -ntp -DskipTests compile dependency:build-classpath -Dmdep.outputFile=target/classpath.txt
