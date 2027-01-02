@@ -1,0 +1,138 @@
+name: Atto parity
+on: push
+permissions: {}
+jobs:
+  guests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.cranelift 074cd498ff81cd3bf5cb7057eaf418f95d4b6756
+          fetch platform-conformance db20d046ab44cde6e50ef4f75c1f0acbdfb4c98e
+          cd source.cranelift
+          export ATTO_FIXTURES="$root/platform-conformance/fixtures" CARGO_PROFILE_DEV_DEBUG=0
+          cat > tests/shared_receiver_conformance.rs <<'EOF'
+          //! Run inside the pinned Cranelift checkout with ATTO_FIXTURES pointing at
+          //! the unmodified platform-conformance fixtures. Each success links and runs.
+          #[path = "support/nominal_guest.rs"]
+          mod guest;
+          use std::{env, fs, path::Path};
+          
+          fn check(group: &str, cases: &[(&str, Result<i64, &str>)]) {
+              let root = env::var_os("ATTO_FIXTURES").unwrap();
+              let directory = Path::new(&root).join(group);
+              for &(name, expected) in cases {
+                  let source = fs::read_to_string(directory.join(format!("{name}.atto"))).unwrap();
+                  let label = format!("{group}/{name}");
+                  match expected {
+                      Ok(value) => {
+                          let object = guest::compile(&source).unwrap_or_else(|e| panic!("{label}: {e}"));
+                          assert_eq!(guest::run_object(object), Some(value), "{label}");
+                          println!("executed {label} -> {value}");
+                      }
+                      Err(reason) => {
+                          let error = guest::compile(&source).expect_err(&label);
+                          assert!(
+                              error.contains("E_NOMINAL_SOURCE") && error.contains(reason),
+                              "{label}: {error}"
+                          );
+                          println!("rejected {label} -> {reason}");
+                      }
+                  }
+              }
+          }
+          
+          #[test]
+          fn implicit() {
+              let shadow = Err("local 'read' shadows an instance method");
+              check(
+                  "implicit-receiver-v1",
+                  &[
+                      ("arity", Ok(42)),
+                      ("private-helper", Ok(42)),
+                      ("family-over-free", Ok(42)),
+                      ("scoped-shadow-does-not-leak", Ok(42)),
+                      ("sibling-branch-shadow", Ok(42)),
+                      ("index-binder-does-not-leak", Ok(42)),
+                      (
+                          "wrong-arity-no-free-fallback",
+                          Err("unknown method or arity read"),
+                      ),
+                      ("shadowed-parameter", shadow),
+                      ("scoped-shadow-in-branch", shadow),
+                      ("nested-branch-shadow", shadow),
+                      ("index-binder-shadows-in-loop", shadow),
+                  ],
+              );
+          }
+          
+          #[test]
+          fn mutable() {
+              let immutable = Err("E_MUTABILITY: exclusive loan requires writable object authority");
+              check(
+                  "mutable-receiver-v1",
+                  &[
+                      ("updates", Ok(42)),
+                      ("chain", Ok(51)),
+                      ("two-fields", Ok(51)),
+                      ("two-instances", Ok(85)),
+                      ("named", Ok(42)),
+                      ("inferred", Ok(42)),
+                      ("immutable", immutable),
+                      ("inferred-immutable", immutable),
+                      ("arity", Err("unknown method or arity bump")),
+                      ("hidden", Err("private method")),
+                      (
+                          "readonly-promise",
+                          Err("E_BORROW: a readonly loan cannot acquire exclusive authority"),
+                      ),
+                  ],
+              );
+          }
+          
+          #[test]
+          fn pure_core() {
+              check(
+                  "core-alloc-std-v2",
+                  &[
+                      ("01-core-size-boundaries", Ok(1)),
+                      ("02-core-overflow-guards", Ok(1)),
+                      ("11-core-byte-bounds", Ok(1)),
+                  ],
+              );
+          }
+          EOF
+          rc=0
+          cargo test --locked --no-fail-fast --test nominal_implicit_calls --test shared_receiver_conformance --test nominal_receivers --test nominal_interfaces --test nominal_class_receivers --test shared_library_guests --test scalar_library_native --test library_profile_admission -- --nocapture || rc=$?
+          rustfmt --edition 2024 --config skip_children=true --check src/frontend/nominal{,_actor,_function,_inverted}.rs tests/nominal_implicit_calls.rs > /tmp/fmt || { head -45 /tmp/fmt; exit 1; }
+          exit "$rc"
+  broad:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.cranelift 074cd498ff81cd3bf5cb7057eaf418f95d4b6756
+          cd source.cranelift
+          export CARGO_PROFILE_DEV_DEBUG=0
+          cargo test --locked --no-fail-fast --lib $(find tests -maxdepth 1 -name 'nominal*.rs' -printf '%f\n' | sed 's/\.rs$/ /; s/^/--test /') >/tmp/log 2>&1 || { grep -E 'error|FAILED|failures:|panicked at' /tmp/log | tail -32 | cut -c1-240;tail -15 /tmp/log;exit 1; }
+          awk '/^test result:/ {ok+=$4;fail+=$6;ign+=$8} END {print "pass="ok,"failed="fail,"ignored="ign}' /tmp/log
