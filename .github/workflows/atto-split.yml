@@ -1,0 +1,37 @@
+name: Receiver checks
+on: push
+permissions: {}
+jobs:
+  jvm-layers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch common-source ef9d877070f07a97e2fd026394beebcd6a9a9432
+          (cd common-source && node --test tests/library-layers.test.mjs && node src/library-layers.mjs .)
+          fetch source.java 54f53026e59ac8d9379e25b0c0dba9f00a3cec65
+          fetch source.graal 0845e48756e4b9112dba3930007a7aab6dd3f44d
+          fetch source.rs 55abd0e452c0f673945743d5f33b62d6120aea6a
+          fetch source.js 9f95111e76c3e01dce67e0f4276778970a1397b8
+          git -C source.graal ls-files | grep -Ei '(jit|hot.loop|truffle.*loop|optimizing|hybrid|native.image)' | head -52
+          git -C source.java ls-files | grep -Ei '(implicit.*(call|receiv)|receiv.*(method|self))' | head -15
+          git -C source.rs grep -l 'local-owner-permissions' -- '.github/workflows/*.yml' 'tests/*.rs' | head -33
+          git -C source.js grep -l 'E_RECEIVER_(MUT|PRIVATE|ARITY)|closed-receiver' -- 'tests/*.mjs' || true
+          for compiler in source.js source.rs source.java source.graal; do
+            lock="$compiler/vendor/atto-stdlib/lock.json"
+            sha=$(jq -er .upstream.commit "$lock")
+            tree=$(jq -er .upstream.tree "$lock")
+            [[ "$sha" =~ ^[0-9a-f]{40}$ && "$tree" =~ ^[0-9a-f]{40}$ ]]
+            git -C common-source fetch --depth=1 https://github.com/atto-lang/atto-common-source.git "$sha"
+            git -C common-source worktree add --detach "../pinned-$compiler" "$sha"
+            test "$(git -C "pinned-$compiler" rev-parse HEAD^{tree})" = "$tree"
+            cargo run --quiet --locked --manifest-path common-source/tools/atto-stdlib/Cargo.toml -- --compiler "$compiler" check --upstream "pinned-$compiler"
+          done
