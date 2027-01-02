@@ -1,0 +1,30 @@
+name: Receiver checks
+on: push
+permissions: {}
+jobs:
+  net:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch platform-conformance "a487fb5f1fc0fea395292b18ec5937a07cf240e1"
+          fetch source.net 97c3f64336e605a33ce389b08285db61520071a3
+          cd source.net
+          dotnet build compiler/Atto.Cil.Compiler -c Release -o ../build
+          cd ../platform-conformance
+          dotnet build adapters/cil/ReceiverProbe -c Release
+          bash adapters/cil/receiver.sh ../build/Atto.Cil.Compiler.dll fixtures/implicit-receiver-v1 adapters/cil/ReceiverProbe/bin/Release/net8.0/ReceiverProbe.dll
+          for name in two-instances two-fields inferred named inferred-immutable readonly-promise; do
+            src=fixtures/mutable-receiver-v1/"$name".atto
+            echo "CHECK $name"
+            if dotnet ../build/Atto.Cil.Compiler.dll "$src" "$name.dll" > "$name.out"; then echo "ACCEPT $name"; else echo "REJECT $name"; fi
+          done
+          bash tools/mutable-receiver-v1.sh net ../build/Atto.Cil.Compiler.dll adapters/cil/ReceiverProbe/bin/Release/net8.0/ReceiverProbe.dll
