@@ -1,0 +1,85 @@
+name: Atto parity
+on: push
+permissions: {}
+jobs:
+  broad:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.cranelift d0d2e7ad3550266bec7bc5f081961e76e4d8d4e5
+          cd source.cranelift
+          export CARGO_PROFILE_DEV_DEBUG=0
+          cargo test --locked --no-fail-fast --lib --bin orescranelift $(find tests -maxdepth 1 -name 'nominal*.rs' -printf '%f\n' | sed 's/\.rs$/ /; s/^/--test /') >/tmp/log 2>&1 || { grep -A6 'panicked at' /tmp/log | head -90 | cut -c1-240 || true;tail -17 /tmp/log;exit 1; }
+          awk '/^test result:/ {ok+=$4;fail+=$6;ign+=$8} END {print "pass="ok,"failed="fail,"ignored="ign}' /tmp/log
+          grep 'call_operators_cannot_declare_callable_inputs .* ok' /tmp/log
+          grep 'nominal_parameter_permissions_and_loop_paths .* ok' /tmp/log
+          grep 'task_moves_record_fields_before_the_creator_returns .* ok' /tmp/log
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.cranelift d0d2e7ad3550266bec7bc5f081961e76e4d8d4e5
+          fetch platform-conformance dc2456c9edea9f917c0384b5c76b24980fabb845
+          cd source.cranelift
+          export ATTO_FIXTURES="$root/platform-conformance/fixtures" CARGO_PROFILE_DEV_DEBUG=0
+          cp ../platform-conformance/adapters/cranelift/shared_receivers.rs tests/shared_receiver_conformance.rs
+          rc=0
+          cargo test --locked --no-fail-fast --test nominal_implicit_calls --test shared_receiver_conformance --test nominal_receivers --test nominal_interfaces --test nominal_class_receivers --test shared_library_guests --test scalar_library_native --test library_profile_admission -- --nocapture || rc=$?
+          git ls-files | grep -E '^tests/(nominal.*task|.*[Ff]uture|.*task.*\.rs$)' | head -26 || true
+          exit "$rc"
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.cranelift d0d2e7ad3550266bec7bc5f081961e76e4d8d4e5
+          fetch source.llvm 04ec7d85514f9d7cffc09c35f24886f1a54be0ff
+          export ATTO_CRANELIFT_REPLAY_COMPILER_SHA=d0d2e7ad3550266bec7bc5f081961e76e4d8d4e5 ATTO_CRANELIFT_REPLAY_RUNTIME_SHA=04ec7d85514f9d7cffc09c35f24886f1a54be0ff
+          export ATTO_CRANELIFT_REPLAY_COMPILER_ROOT="$root/source.cranelift" ATTO_CRANELIFT_REPLAY_RUNTIME_ROOT="$root/source.llvm"
+          export CARGO_PROFILE_DEV_DEBUG=0
+          cd source.cranelift
+          export ATTO_RUNTIME_OBJECTS="$RUNNER_TEMP/llvm-runtime-$ATTO_CRANELIFT_REPLAY_RUNTIME_SHA"
+          cargo build --locked --bin orescranelift
+          for name in future-leaves-function named-task-as-future;do
+            if python3 scripts/replay-cranelift-native.py --check "tests/fixtures/tasks-v1/reject/$name.atto" > /tmp/out 2> /tmp/err;then echo "unexpectedly accepted $name";exit 1;fi
+            cat /tmp/err
+            grep -F E_TASK_OWNER /tmp/err
+          done
+          rc=0
+          timeout 200 python3 scripts/replay-cranelift-native.py --platform=cli tests/fixtures/task-record-capture.atto || rc=$?
+          echo "task result=$rc"
+          test "$rc" = 42
+          cargo test --locked --test nominal_held_calls --test nominal_lambda_variables -- --include-ignored --nocapture
+          cargo test --locked --bin orescranelift task_moves_record_fields_before_the_creator_returns | grep -F 'test result: ok. 1 passed;'
