@@ -1,0 +1,30 @@
+name: Receiver checks
+on: push
+permissions: {}
+jobs:
+  layers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          set -eu
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch source.graal 0845e48756e4b9112dba3930007a7aab6dd3f44d
+          cd source.graal
+          git grep -nEi '25\.0\.4\.1|25\.3\.4\.1|download.oracle.com/graalvm|GRAALVM_JDK' -- '.github/workflows' 'scripts' | cut -c1-206 | head -35
+          git grep -n 'CompileImmediately\|TraceCompilation' -- 'src/test/java/dev/oreslang/*.java' | cut -c1-162 | head -18
+  exact:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          java-version: '25.0.4.1'
+          distribution: graalvm
+      - run: native-image --version
