@@ -1,0 +1,37 @@
+name: Atto parity
+on: push
+permissions: {}
+jobs:
+  units:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch --depth=1 https://github.com/atto-lang/atto-"$1".git "$2"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            echo "$1 commit=$2 tree=$(git -C "$1" rev-parse HEAD^{tree})"
+          }
+          fetch common-source 57089615b61268a35836fdd147e6de3551429a43
+          fetch source.atto d4b7475482dea38a8b2b9c158ef63e84ab7888eb
+          fetch source.hdl ff6d902811a57aa9ec6136bcead1086d4370682c
+          fetch source.mini 2a1aed71f456bb1655a2ef74c58e0dbbb006111e
+          fetch source.realtime 74732291bcbc1f95fc9dfd66d72684f18396bedc
+          failures=0
+          for compiler in source.atto source.hdl source.mini source.realtime; do
+            echo "checking $compiler"
+            lock="$compiler/vendor/atto-stdlib/lock.json"
+            sha=$(jq -er .upstream.commit "$lock")
+            tree=$(jq -er .upstream.tree "$lock")
+            [[ "$sha" =~ ^[0-9a-f]{40}$ && "$tree" =~ ^[0-9a-f]{40}$ ]]
+            git -C common-source fetch --depth=1 https://github.com/atto-lang/atto-common-source.git "$sha"
+            git -C common-source worktree add --detach "../pinned-$compiler" "$sha"
+            test "$(git -C "pinned-$compiler" rev-parse HEAD^{tree})" = "$tree"
+            cargo run --quiet --locked --manifest-path common-source/tools/atto-stdlib/Cargo.toml -- --compiler "$compiler" check --upstream "pinned-$compiler" || failures=$((failures+1))
+          done
+          test "$failures" = 0
